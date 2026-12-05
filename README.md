@@ -25,6 +25,10 @@ The card plays your files **in the browser itself**, through Web Audio: the equa
   <img src="https://raw.githubusercontent.com/cerealkiller57540/neon-media-card/main/images/spotify.png" alt="Spotify library with the album of the day" width="400">
   <img src="https://raw.githubusercontent.com/cerealkiller57540/neon-media-card/main/images/settings.png" alt="Per-device settings: faceplate, palette, hues" width="400">
 </p>
+<p>
+  <img src="https://raw.githubusercontent.com/cerealkiller57540/neon-media-card/main/images/visualizer.webp" alt="The visualizer inside the card screen: a neon corridor whose buildings are the spectrum bands, with the cover glowing in the middle" width="720">
+  <br><em>Tap the cover: the visualizer opens inside the screen, and the ⛶ button takes it full screen.</em>
+</p>
 
 *The screenshots show the French interface. The card follows your Home Assistant language: French or English.*
 
@@ -40,7 +44,8 @@ The card plays your files **in the browser itself**, through Web Audio: the equa
 - **Web radio**: favourites, search, and browsing by country, genre and language, most listened first, through the public [Radio Browser](https://www.radio-browser.info) directory. A live stream has no seek bar and no crossfade, and reconnects by itself after a drop. The favourites start with four Radio France stations; the star adds or removes a station.
 - **Outputs**: this browser (with the audio output device on Chrome and Edge), or any `media_player`. Players with their own queue (Sonos) get the next tracks in advance and keep playing with the card closed; the others are fed track by track.
 - **Four faceplates** (graphite, anthracite, silver, black), ten colour palettes or your Home Assistant theme colours, two blended hues, glow, glass and text size.
-- **Living screen**: the aurora follows the bass of the music played in the browser, the screen collapses like a CRT tube on power off, the volume knob turns with its ring, covers cross-fade, a tap on the cover shows it full screen, and a live radio stream gets a sweeping progress bar. Everything calms down with the system's reduced-motion setting.
+- **Living screen**: the aurora follows the bass of the music played in the browser, the screen collapses like a CRT tube on power off, the volume knob turns with its ring, covers cross-fade, and a live radio stream gets a sweeping progress bar. Everything calms down with the system's reduced-motion setting.
+- **Visualizer**: a tap on the cover opens a neon corridor inside the screen. Its buildings are the spectrum bands (bass in front, treble at the far end), streams of particles on the ground speed up on the bass, and the cover glows in the middle with the track title. The ⛶ button takes it full screen; a tap or Escape closes it. It needs WebGL2 (without it, the cover is simply enlarged). The real spectrum drives it for music played in the browser; Spotify and speakers get a calm drift, never a fake beat.
 - **Per-device settings**: the Settings page stores its choices in the browser, so the wall tablet and the phone can each have their own look over the same card.
 - **Hardware media keys** and the lock-screen controls (Media Session).
 - **Visual editor**, with no YAML needed. English and French.
@@ -99,6 +104,11 @@ The card is wide by design (a car stereo is about 2:1). It fits best in a full-w
 | `text` | number | `1.0` | Text size (0.7–1.4) |
 | `tiles_hide` | number | `15` | Fold the tiles after this many seconds without a gesture (`0` = never) |
 | `crossfade` | number | `4` | Crossfade between tracks, in seconds (`0` = cut) |
+| `visu_open` | string | `screen` | What a tap on the cover opens: `screen` (the visualizer inside the card, ⛶ for full screen) or `full` (straight to full screen) |
+| `visu_cover` | number | `0.32` | Visualizer: cover size, as a fraction of the screen height (0.12–0.7) |
+| `visu_gain` | number | `0.5` | Visualizer: spectrum sensitivity (0.3–3) |
+| `visu_bloom`, `visu_trail` | number | `0.55`, `0.6` | Visualizer: bloom strength (0–2) and trail persistence (0–0.95) |
+| `visu_scale` | number | `0.7` | Visualizer: render resolution, as a fraction of the screen's (0.35–1). Lower it if a tablet runs warm |
 | `eq_curve_glow`, `eq_fill`, `eq_spec`, `eq_thumb`, `eq_q` | number | `1.0`, `0.18`, `0.55`, `1.0`, `1.4` | Equalizer look: curve glow, fill under the curve, spectrum behind the curve, handle size, band width (Q) |
 
 Everything on the **Settings** page of the card (faceplate, font, palette, hues, glow, glass, text size, tile folding, crossfade) can also be changed there, on each device. Those choices win over the card configuration on that device; each one has a reset button.

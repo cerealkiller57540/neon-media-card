@@ -1,7 +1,7 @@
 // neon-media-card : façade d'autoradio double DIN, écran WebGL (aurore + spectre LED) sous du verre HTML.
 // Sources : dossier de médias HA et DLNA lus par le navigateur (vrai spectre via AnalyserNode),
 // Spotify piloté par son media_player (le son sort ailleurs : spectre simulé).
-const VERSION = "0.18.1";
+const VERSION = "0.19.2";
 const TAG = "neon-media-card";
 const OLD_TAG = "autoradio-card"; // nom jusqu'à la 0.16 : alias du type et reprise des réglages par appareil
 const MODULE_URL = new URL(import.meta.url);
@@ -288,6 +288,16 @@ const EN = {
   "Lecteur introuvable": "Player not found",
   "Aspect": "Appearance",
   "Égaliseur et fondu": "Equalizer and crossfade",
+  "Visu plein écran": "Full-screen visualizer",
+  "Toucher la pochette ouvre la visu": "Tapping the cover opens the visualizer",
+  "Dans l'écran de la carte (⛶ pour le plein écran)": "Inside the card screen (⛶ for full screen)",
+  "En plein écran": "Full screen",
+  "Plein écran": "Full screen",
+  "Visu plein écran (toucher pour fermer)": "Full-screen visualizer (tap to close)",
+  "Taille de la pochette (fraction de l'écran)": "Cover size (fraction of the screen)",
+  "Sensibilité du spectre": "Spectrum sensitivity",
+  "Traînées": "Trails",
+  "Résolution (fraction de l'écran, plus bas = moins de chauffe)": "Resolution (fraction of the screen, lower = cooler device)",
   "Façade d'autoradio double DIN : dossier de médias, DLNA, Spotify et webradio, spectre WebGL, égaliseur 10 bandes, fondu enchaîné.": "Double-DIN car radio faceplate: media folder, DLNA, Spotify and web radio, WebGL spectrum, 10-band equalizer, crossfade.",
   "Lecteur Spotify (media_player)": "Spotify player (media_player)",
   "Appareil à réveiller si Spotify dort (sinon le premier de la liste)": "Device to wake if Spotify sleeps (otherwise the first in the list)",
@@ -559,6 +569,479 @@ function hsl(h, s, l) {
   return [f(0), f(8), f(4)];
 }
 
+/* ── visu plein écran « couloir spectre » (WebGL2) ──
+   Immeubles = bandes du spectre (graves devant), flux au sol poussés par les basses, pochette au centre.
+   Calque posé sur document.body : un ancêtre de la carte avec transform ou contain piégerait un position:fixed.
+   Contexte WebGL2 créé à l'ouverture et rendu à la fermeture : la carte n'en garde qu'un (le WebGL1 de l'écran). */
+// Valeurs réglées à l'œil au banc d'essai (ha-card-preview-bench, 2026-12-05) : ne pas les rechoisir au jugé.
+const VISU = { bands: 28, gain: 0.5, smooth: 0.82, height: 0.45, width: 16, density: 0.9, psize: 1.1, edge: 0.22, speed: 0.9, kick: 3.8,
+  cover: 0.32, pulse: 0.085, rim: 0.8, halo: 0.6, bloom: 0.55, bloomr: 1.6, thresh: 0.35, trail: 0.6, chroma: 0.0035, grain: 0.035,
+  vign: 0.55, sway: 0.6, scale: 0.7 };
+// Seuls ces réglages passent par l'éditeur (visu_<clé>) ; les autres restent ceux du banc.
+const VISU_ED = ["cover", "gain", "bloom", "trail", "scale"];
+Object.assign(RANGES, { visu_cover: [0.12, 0.7, 0.01], visu_gain: [0.3, 3, 0.05], visu_bloom: [0, 2, 0.05], visu_trail: [0, 0.95, 0.01], visu_scale: [0.35, 1, 0.05] });
+
+const VZ_COMMON = `
+uniform mat4 uVP;
+uniform float uE[64];
+uniform float uN, uW, uStep, uZ0, uHgt, uTravel, uT, uBass, uPS, uRes, uL, uDepth, uEdge;
+uniform vec3 uC1, uC2;
+float eOf(float b){ return uE[int(clamp(b,0.0,63.0))]; }
+float bh(float band, float rnd, float row){
+  float h = 2.0 + rnd*3.0 + eOf(band)*uHgt*16.0;
+  return row > 0.5 ? h*1.35 + 4.0 + rnd*7.0 : h;
+}
+float innerX(float side, float row){ return side*(uW*0.5 + 1.0 + row*(uDepth + 2.5)); }
+float zCen(float band, float row){ return -(uZ0 + band*uStep + row*uStep*0.5); }
+vec3 sideCol(float side, float band){
+  vec3 a = side < 0.0 ? uC1 : uC2; vec3 b = side < 0.0 ? uC2 : uC1;
+  return mix(a, b, band/max(uN,1.0)*0.35);
+}
+float fade(float w){ return smoothstep(uL*1.05, uL*0.45, w) * smoothstep(0.6, 3.0, w); }`;
+const VZ_FSV = `#version 300 es
+out vec2 vUv;
+void main(){ vec2 p = vec2(float((gl_VertexID<<1)&2), float(gl_VertexID&2)); vUv = p; gl_Position = vec4(p*2.0-1.0,0.0,1.0); }`;
+const VZ_LINE = `#version 300 es
+precision highp float;
+layout(location=0) in vec4 aA; layout(location=1) in vec4 aB;
+${VZ_COMMON}
+out vec3 vCol; out float vA;
+void main(){
+  float band=aB.x, side=aB.y, rnd=aB.z, row=aB.w;
+  float h = bh(band, rnd, row), hl = uStep*0.42;
+  float xi = innerX(side,row), xo = xi + side*uDepth;
+  vec3 p = vec3(mix(xi,xo,aA.x), aA.y*h, zCen(band,row) + (aA.z-0.5)*2.0*hl);
+  gl_Position = uVP*vec4(p,1.0);
+  float e = eOf(band);
+  vCol = mix(sideCol(side,band), vec3(1.0), e*0.25);
+  vA = uEdge*(0.6 + e*1.2)*(row>0.5?0.55:1.0)*fade(gl_Position.w);
+}`;
+const VZ_PT = `#version 300 es
+precision highp float;
+layout(location=0) in vec4 aA; layout(location=1) in vec4 aB;
+${VZ_COMMON}
+out vec3 vCol; out float vA;
+void main(){
+  float kind = aB.w; vec3 p; float a; float sz = 1.0;
+  if (kind < 0.5){
+    float band=aB.x, side=aB.y, row=aB.z, rnd = aA.z;
+    float h = bh(band, rnd, row), hl = uStep*0.42;
+    float xi = innerX(side,row), xo = xi + side*uDepth;
+    if (aA.w < 0.65) p = vec3(xi + side*0.03, aA.y*h, zCen(band,row) + (aA.x-0.5)*2.0*hl);
+    else             p = vec3(mix(xi,xo,aA.x), aA.y*h, zCen(band,row) + hl);
+    float e = eOf(band);
+    float tw = 0.55 + 0.45*sin(uT*(0.7+fract(aA.w*7.3)*2.5) + aA.w*40.0);
+    a = (0.38 + e*0.5 + smoothstep(0.7,1.0,aA.y)*(0.4+e*1.4)) * tw * (row>0.5?0.6:1.0);
+    vCol = mix(sideCol(side,band), vec3(1.0), smoothstep(0.85,1.0,aA.y)*e*0.6);
+  } else if (kind < 1.5){
+    float z = -uL + mod(aA.z*uL + uTravel*0.45, uL);
+    float side = sign(aA.x);
+    p = vec3(aA.x*(uW*0.5) + side*(uW*0.5+2.0), aA.y, z);
+    a = 0.22 + 0.12*sin(uT*1.7 + aA.w*30.0);
+    vCol = side < 0.0 ? uC1 : uC2; sz = 0.8;
+  } else {
+    float side = aB.x;
+    float z = -uL + mod(aA.y*uL + uTravel*(0.75+0.5*aA.z), uL);
+    p = vec3(side*(uW*0.5-1.7) + (aA.x-0.5)*2.8, 0.03 + aA.w*0.06, z);
+    a = (0.5 + uBass*1.1) * (0.6 + 0.4*aA.z);
+    vCol = mix(side < 0.0 ? uC1 : uC2, vec3(1.0), 0.15 + uBass*0.25); sz = 1.25;
+  }
+  gl_Position = uVP*vec4(p,1.0);
+  float w = gl_Position.w;
+  gl_PointSize = clamp(uPS*sz*uRes*70.0/max(w,0.1), 1.6, 22.0*uRes);
+  vA = a*fade(w);
+}`;
+const VZ_ADD = `#version 300 es
+precision highp float;
+in vec3 vCol; in float vA; out vec4 o;
+uniform float uPt;
+void main(){
+  float k = 1.0;
+  if (uPt > 0.5){ vec2 c = gl_PointCoord*2.0-1.0; float d = dot(c,c); if (d>1.0) discard; k = exp(-d*2.6); }
+  o = vec4(vCol*vA*k, 1.0);
+}`;
+const VZ_TRAIL = `#version 300 es
+precision highp float;
+uniform sampler2D uScene, uPrev; uniform float uTrail; in vec2 vUv; out vec4 o;
+void main(){ o = vec4(max(texture(uScene,vUv).rgb, texture(uPrev,vUv).rgb*uTrail), 1.0); }`;
+const VZ_BRIGHT = `#version 300 es
+precision highp float;
+uniform sampler2D uTex; uniform float uTh; in vec2 vUv; out vec4 o;
+void main(){ vec3 c = texture(uTex,vUv).rgb; float l = max(c.r,max(c.g,c.b)); o = vec4(c*smoothstep(uTh, uTh+0.35, l), 1.0); }`;
+const VZ_BLUR = `#version 300 es
+precision highp float;
+uniform sampler2D uTex; uniform vec2 uDir; in vec2 vUv; out vec4 o;
+void main(){
+  vec3 c = texture(uTex,vUv).rgb*0.227027;
+  c += (texture(uTex,vUv+uDir*1.3846).rgb + texture(uTex,vUv-uDir*1.3846).rgb)*0.3162162;
+  c += (texture(uTex,vUv+uDir*3.2308).rgb + texture(uTex,vUv-uDir*3.2308).rgb)*0.0702703;
+  o = vec4(c,1.0);
+}`;
+// La pochette est une <img> posée sur le canvas : une image d'une autre origine sans CORS (Spotify) ne peut pas devenir une texture.
+const VZ_COMP = `#version 300 es
+precision highp float;
+uniform sampler2D uAcc, uB1, uB2;
+uniform float uBloom, uChroma, uGrain, uVign, uT, uHalo, uBass, uCov, uAsp;
+uniform vec2 uCtr; uniform vec3 uC1, uC2;
+in vec2 vUv; out vec4 o;
+float h21(vec2 p){ return fract(sin(dot(p, vec2(12.9898,78.233)))*43758.5453); }
+void main(){
+  vec2 c = vUv-0.5;
+  vec2 off = c*uChroma*3.0;
+  vec3 col = vec3(texture(uAcc,vUv+off).r, texture(uAcc,vUv).g, texture(uAcc,vUv-off).b);
+  col += (texture(uB1,vUv).rgb + texture(uB2,vUv).rgb*1.4)*uBloom;
+  vec2 p = vUv - (uCtr*0.5+0.5); p.x *= uAsp;
+  vec2 q = abs(p) - vec2(uCov*0.5);
+  float db = length(max(q,0.0));
+  vec3 hc = mix(uC1, uC2, 0.5+0.5*sin(atan(p.y,p.x) + uT*0.4));
+  col += hc*uHalo*(0.5+uBass*1.2)*exp(-db*9.0)*step(0.0005, db);
+  col = 1.0 - exp(-col*1.25);
+  col *= 1.0 - uVign*smoothstep(0.35, 0.95, length(c*vec2(1.0, 1.1))*1.25);
+  col += (h21(vUv*vec2(1931.0,1173.0) + fract(uT)*17.0) - 0.5)*uGrain;
+  o = vec4(col, 1.0);
+}`;
+const VZ_EDGES = [[0,0,0,1,0,0],[0,1,0,1,1,0],[0,0,1,1,0,1],[0,1,1,1,1,1],[0,0,0,0,1,0],[1,0,0,1,1,0],
+  [0,0,1,0,1,1],[1,0,1,1,1,1],[0,0,0,0,0,1],[1,0,0,1,0,1],[0,1,0,0,1,1],[1,1,0,1,1,1]];
+const VZ_CSS = `
+.nmv{position:fixed;inset:0;z-index:2147483000;background:#000;cursor:zoom-out;opacity:0;transition:opacity .45s ease;touch-action:none;overflow:hidden}
+.nmv.in{opacity:1}
+.nmv canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+.nmv .cv{position:absolute;left:50%;aspect-ratio:1;border-radius:4%;overflow:hidden;transform-origin:50% 50%;will-change:transform}
+.nmv .cv img{width:100%;height:100%;object-fit:cover;display:block}
+.nmv .cv i{position:absolute;inset:-50%;background:linear-gradient(135deg,transparent 46%,rgba(255,255,255,.22) 50%,transparent 54%);animation:nmvSheen 16s linear infinite}
+.nmv .tx{position:absolute;left:0;right:0;bottom:6%;text-align:center;color:#f4f4ff;pointer-events:none;padding:0 6vw;
+  font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;text-shadow:0 0 24px rgba(0,0,0,.9),0 0 3px #000}
+.nmv .t1{font-size:clamp(20px,3.4vw,46px);font-weight:200;letter-spacing:.08em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nmv .t2{margin-top:.5em;font-size:clamp(11px,1.2vw,15px);font-weight:500;letter-spacing:.3em;text-transform:uppercase;opacity:.65;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nmv.inl{position:absolute;z-index:6;border-radius:inherit}
+.nmv.inl .tx{bottom:5%;padding:0 4cqw}
+.nmv.inl .t1{font-size:clamp(13px,4.2cqw,34px)}
+.nmv.inl .t2{font-size:clamp(9px,1.6cqw,13px)}
+.nmv .fsb{position:absolute;top:2.5%;right:2%;z-index:2;width:44px;height:44px;border-radius:10px;border:1px solid rgba(255,255,255,.28);
+  background:rgba(8,10,22,.55);color:#fff;display:grid;place-items:center;cursor:pointer;padding:0}
+.nmv .fsb:hover{background:rgba(40,44,80,.7)}
+.nmv .fsb:focus-visible{outline:2px solid #fff;outline-offset:2px}
+.nmv .fsb svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}
+@keyframes nmvSheen{from{transform:translate(-60%,-60%)}to{transform:translate(60%,60%)}}
+@media (prefers-reduced-motion:reduce){.nmv .cv i{animation:none;display:none}}`;
+
+class NeonVisu {
+  // inl : dans l'écran de la carte (bouton ⛶ pour passer en plein écran) ; sinon calque plein écran sur la page.
+  constructor(card, inl) {
+    this.card = card;
+    this.inl = !!inl;
+    this.E = new Float32Array(64);
+    this.bass = this.bassSlow = this.kick = this.travel = 0;
+    this.cur = 0;
+    this.built = { n: -1, d: -1 };
+  }
+
+  // Ouvre le calque ; false si WebGL2 manque ou si un shader est refusé (l'appelant garde l'ancien zoom).
+  open() {
+    // Dans l'écran, le calque vit dans le shadow root de la carte : les styles du document n'y entrent pas.
+    const home = this.inl ? this.card._root : document.head;
+    if (!home.querySelector("#nmv-css")) {
+      const s = document.createElement("style");
+      s.id = "nmv-css";
+      s.textContent = VZ_CSS;
+      home.appendChild(s);
+    }
+    const el = document.createElement("div");
+    el.className = this.inl ? "nmv inl" : "nmv";
+    el.setAttribute("role", "dialog");
+    el.setAttribute("aria-label", tx("Visu plein écran (toucher pour fermer)"));
+    el.innerHTML = '<canvas></canvas><div class="cv"><img alt="" referrerpolicy="no-referrer"><i></i></div><div class="tx"><div class="t1"></div><div class="t2"></div></div>' +
+      (this.inl ? '<button class="fsb" type="button" aria-label="' + tx("Plein écran") + '"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>' : "");
+    this.el = el;
+    this.cv = el.querySelector("canvas");
+    this.cvBox = el.querySelector(".cv");
+    this.img = el.querySelector(".cv img");
+    try {
+      this._init();
+    } catch (err) {
+      console.warn(TAG + ": visu indisponible,", err.message);
+      this.gl = null;
+      return false;
+    }
+    (this.inl ? this.card.$(".screen") : document.body).appendChild(el);
+    requestAnimationFrame(() => el.classList.add("in"));
+    this._close = (e) => {
+      e?.preventDefault?.();
+      e?.stopPropagation?.(); // dans l'écran, le clic remonterait jusqu'aux tuiles de la carte
+      if (e?.target?.closest?.(".fsb")) this.card._visuFull();
+      else this.card._visuClose();
+    };
+    this._key = (e) => { if (e.key === "Escape") this._close(e); };
+    this._fsc = () => { if (this._fs && !(document.fullscreenElement || document.webkitFullscreenElement)) this._close(); };
+    el.addEventListener("click", this._close);
+    window.addEventListener("keydown", this._key);
+    document.addEventListener("fullscreenchange", this._fsc);
+    document.addEventListener("webkitfullscreenchange", this._fsc);
+    // Plein écran du navigateur en plus du calque quand il est permis (refusé dans l'app Companion iOS : le calque suffit).
+    const rq = this.inl ? null : el.requestFullscreen || el.webkitRequestFullscreen;
+    try {
+      const r = rq?.call(el);
+      if (r?.then) r.then(() => { this._fs = true; }, () => {});
+      else if (rq) this._fs = true;
+    } catch (e) { /* refusé : le calque couvre déjà la fenêtre */ }
+    this.t0 = this.last = performance.now();
+    const loop = (now) => {
+      if (!this.gl) return;
+      this._raf = requestAnimationFrame(loop);
+      if (document.hidden) return;
+      // Une image qui lève lèverait à chaque image : on ferme plutôt que de laisser une visu figée.
+      try { this._frame(now); } catch (err) { console.warn(TAG + ": visu arrêtée,", err.message); this.card._visuClose(); }
+    };
+    this._raf = requestAnimationFrame(loop);
+    return true;
+  }
+
+  close() {
+    cancelAnimationFrame(this._raf);
+    window.removeEventListener("keydown", this._key);
+    document.removeEventListener("fullscreenchange", this._fsc);
+    document.removeEventListener("webkitfullscreenchange", this._fsc);
+    if (this._fs && (document.fullscreenElement || document.webkitFullscreenElement) === this.el) (document.exitFullscreen || document.webkitExitFullscreen)?.call(document)?.catch?.(() => {});
+    const gl = this.gl;
+    if (gl && !gl.isContextLost()) {
+      // Libérés un par un : loseContext seul laisse certains pilotes garder la mémoire jusqu'au ramasse-miettes.
+      for (const pr of Object.values(this.P || {})) gl.deleteProgram(pr.p);
+      for (const v of [this.vaoL, this.vaoP, this.vaoE]) gl.deleteVertexArray(v);
+      for (const b of [...(this.bufL || []), ...(this.bufP || [])]) gl.deleteBuffer(b);
+      for (const x of Object.values(this.T || {})) { gl.deleteTexture(x.t); gl.deleteFramebuffer(x.f); }
+      gl.getExtension("WEBGL_lose_context")?.loseContext();
+    }
+    this.gl = null;
+    this.T = null;
+    const el = this.el;
+    if (el) { el.classList.remove("in"); setTimeout(() => el.remove(), 450); }
+    this.el = null;
+  }
+
+  _init() {
+    const gl = this.cv.getContext("webgl2", { antialias: false, alpha: false, powerPreference: "high-performance" });
+    if (!gl) throw new Error("WebGL2 indisponible");
+    this.gl = gl;
+    this.half = !!gl.getExtension("EXT_color_buffer_float");
+    const sh = (type, src) => {
+      const s = gl.createShader(type);
+      gl.shaderSource(s, src);
+      gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error("Shader : " + gl.getShaderInfoLog(s));
+      return s;
+    };
+    const prog = (vs, fs) => {
+      const p = gl.createProgram();
+      gl.attachShader(p, sh(gl.VERTEX_SHADER, vs));
+      gl.attachShader(p, sh(gl.FRAGMENT_SHADER, fs));
+      gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error("Link : " + gl.getProgramInfoLog(p));
+      const u = {}, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+      for (let i = 0; i < n; i++) { const nm = gl.getActiveUniform(p, i).name.replace(/\[0\]$/, ""); u[nm] = gl.getUniformLocation(p, nm); }
+      return { p, u };
+    };
+    this.P = { line: prog(VZ_LINE, VZ_ADD), pt: prog(VZ_PT, VZ_ADD), trail: prog(VZ_FSV, VZ_TRAIL), bright: prog(VZ_FSV, VZ_BRIGHT),
+      blur: prog(VZ_FSV, VZ_BLUR), comp: prog(VZ_FSV, VZ_COMP) };
+    this.vaoL = gl.createVertexArray();
+    this.vaoP = gl.createVertexArray();
+    this.vaoE = gl.createVertexArray();
+    this.bufL = [gl.createBuffer(), gl.createBuffer()];
+    this.bufP = [gl.createBuffer(), gl.createBuffer()];
+    this.T = null;
+    this.tw = this.th = 0;
+    // La perte volontaire (close) arrive après coup : elle ne doit pas fermer la visu rouverte entre-temps (bouton ⛶).
+    this.cv.addEventListener("webglcontextlost", (e) => { e.preventDefault(); if (this.card._visu === this) this.card._visuClose(); }, { once: true });
+  }
+
+  _bind(vao, bufs, A, B) {
+    const gl = this.gl;
+    gl.bindVertexArray(vao);
+    [A, B].forEach((arr, i) => {
+      gl.bindBuffer(gl.ARRAY_BUFFER, bufs[i]);
+      gl.bufferData(gl.ARRAY_BUFFER, arr, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(i);
+      gl.vertexAttribPointer(i, 4, gl.FLOAT, false, 0, 0);
+    });
+    gl.bindVertexArray(null);
+  }
+
+  _build(N, dens) {
+    let seed = 7;
+    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const LA = [], LB = [], PA = [], PB = [];
+    for (const side of [-1, 1]) for (let row = 0; row < 2; row++) for (let b = 0; b < N; b++) {
+      const r = rnd();
+      for (const e of VZ_EDGES) { LA.push(e[0], e[1], e[2], 0, e[3], e[4], e[5], 0); LB.push(b, side, r, row, b, side, r, row); }
+      const cnt = Math.round(dens * (row ? 120 : 170));
+      for (let i = 0; i < cnt; i++) { PA.push(rnd(), rnd(), r, rnd()); PB.push(b, side, row, 0); }
+    }
+    for (let i = 0, n = Math.round(5000 * dens); i < n; i++) { const s = rnd() < 0.5 ? -1 : 1; PA.push(s * (0.2 + rnd() * 3.5), rnd() * 34, rnd(), rnd()); PB.push(0, 0, 0, 1); }
+    for (const side of [-1, 1]) for (let i = 0, n = Math.round(4200 * dens); i < n; i++) { PA.push(rnd(), rnd(), rnd(), rnd()); PB.push(side, 0, 0, 2); }
+    this._bind(this.vaoL, this.bufL, new Float32Array(LA), new Float32Array(LB));
+    this._bind(this.vaoP, this.bufP, new Float32Array(PA), new Float32Array(PB));
+    this.nL = LA.length / 4;
+    this.nP = PA.length / 4;
+    this.built = { n: N, d: dens };
+  }
+
+  _target(w, h) {
+    const gl = this.gl, t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texImage2D(gl.TEXTURE_2D, 0, this.half ? gl.RGBA16F : gl.RGBA8, w, h, 0, gl.RGBA, this.half ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE, null);
+    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+    const f = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, f);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+    return { t, f, w, h };
+  }
+
+  _size(w, h) {
+    const gl = this.gl;
+    if (this.T) for (const x of Object.values(this.T)) { gl.deleteTexture(x.t); gl.deleteFramebuffer(x.f); }
+    const w2 = Math.max(1, w >> 1), h2 = Math.max(1, h >> 1), w4 = Math.max(1, w >> 2), h4 = Math.max(1, h >> 2);
+    this.T = { scene: this._target(w, h), a0: this._target(w, h), a1: this._target(w, h), h0: this._target(w2, h2), h1: this._target(w2, h2),
+      q0: this._target(w4, h4), q1: this._target(w4, h4) };
+    this.tw = w;
+    this.th = h;
+  }
+
+  // Vrai spectre seulement si le son passe par le Web Audio de la carte ; sinon une dérive calme, sans faux coups de basse.
+  _energy(N, t, V) {
+    const k = this.card, an = k._an, E = this.E;
+    const live = k.S.on && k.S.src !== "spotify" && an && k._wa(k._audio) && k._playing();
+    if (live) {
+      if (!this.fft || this.fft.length !== an.frequencyBinCount) this.fft = new Uint8Array(an.frequencyBinCount);
+      if (this.binsN !== N || this.binsSr !== k._actx.sampleRate) {
+        const nyq = k._actx.sampleRate / 2, nb = an.frequencyBinCount, lo = 35, hi = 14000;
+        this.bins = [];
+        for (let i = 0; i < N; i++) {
+          const f0 = lo * Math.pow(hi / lo, i / N), f1 = lo * Math.pow(hi / lo, (i + 1) / N);
+          const b0 = Math.min(nb - 1, Math.floor((f0 / nyq) * nb)), b1 = Math.min(nb, Math.max(b0 + 1, Math.ceil((f1 / nyq) * nb)));
+          this.bins.push([b0, b1]);
+        }
+        this.binsN = N;
+        this.binsSr = k._actx.sampleRate;
+      }
+      an.getByteFrequencyData(this.fft);
+      for (let i = 0; i < N; i++) {
+        const [b0, b1] = this.bins[i];
+        let s = 0;
+        for (let j = b0; j < b1; j++) s += this.fft[j];
+        const v = Math.min(1, Math.pow(s / (b1 - b0) / 255, 1.3) * V.gain * (1 + (i / N) * 0.8));
+        E[i] += (v - E[i]) * (v > E[i] ? 0.6 : 1 - V.smooth);
+      }
+    } else {
+      const lvl = k._playing() ? 1 : 0.5;
+      for (let i = 0; i < N; i++) {
+        const v = (0.2 + 0.12 * Math.sin(t * 0.45 + i * 0.37) + 0.06 * Math.sin(t * 1.1 - i * 0.9)) * lvl;
+        E[i] += (v - E[i]) * 0.05;
+      }
+    }
+    const nb = Math.max(1, Math.round(N * 0.08));
+    let b = 0;
+    for (let i = 0; i < nb; i++) b += E[i];
+    b /= nb;
+    this.bass = b;
+    this.bassSlow += (b - this.bassSlow) * 0.03;
+    const kk = live ? Math.min(1, Math.max(0, (b - this.bassSlow * 1.05) * 4)) : 0;
+    this.kick = Math.max(kk, this.kick * 0.9);
+  }
+
+  _frame(now) {
+    const gl = this.gl, k = this.card, V = k._cfg.visu, T0 = this.P;
+    const dt = Math.min(0.05, (now - this.last) / 1000), t = (now - this.t0) / 1000;
+    this.last = now;
+    // Calque pas encore mis en page : rien à dessiner, et la pochette serait placée hors écran.
+    if (!this.cv.clientWidth || !this.cv.clientHeight) return;
+    const N = Math.round(V.bands);
+    if (N !== this.built.n || V.density !== this.built.d) this._build(N, V.density);
+    const d = Math.min(2, devicePixelRatio || 1);
+    const W = Math.max(64, Math.round(this.cv.clientWidth * d * V.scale)), H = Math.max(36, Math.round(this.cv.clientHeight * d * V.scale));
+    if (this.cv.width !== W || this.cv.height !== H) { this.cv.width = W; this.cv.height = H; }
+    if (W !== this.tw || H !== this.th) this._size(W, H);
+    this._energy(N, t, V);
+    if (!REDUCED) this.travel += dt * V.speed * 18 * (1 + V.kick * this.kick);
+
+    const asp = W / H, L = 150, step = (L - 8) / N, sw = REDUCED ? 0 : V.sway;
+    const eye = [Math.sin(t * 0.13) * 0.9 * sw, 1.7 + Math.sin(t * 0.09) * 0.35 * sw, 2.0];
+    const VP = vzMul(vzPersp((72 * Math.PI) / 180, asp, 0.08, 360), vzLook(eye, [Math.sin(t * 0.07) * 1.2 * sw, 2.6, -60], [Math.sin(t * 0.05) * 0.02 * sw, 1, 0]));
+    const [c1, c2] = k._pal ? accCols(...k._pal) : accCols(k._cfg.hue, k._cfg.hue2, k._cfg.vivid);
+    const res = H / 720, TT = this.T;
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, TT.scene.f);
+    gl.viewport(0, 0, W, H);
+    gl.clearColor(0.006, 0.008, 0.02, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE);
+    for (const [pr, vao, mode, n, pt] of [[T0.line, this.vaoL, gl.LINES, this.nL, 0], [T0.pt, this.vaoP, gl.POINTS, this.nP, 1]]) {
+      gl.useProgram(pr.p);
+      gl.uniformMatrix4fv(pr.u.uVP, false, VP);
+      gl.uniform1fv(pr.u.uE, this.E);
+      const set = (u, v) => { if (pr.u[u] != null) gl.uniform1f(pr.u[u], v); };
+      set("uN", N); set("uW", V.width); set("uStep", step); set("uZ0", 6); set("uHgt", V.height); set("uTravel", this.travel);
+      set("uT", t); set("uBass", this.bass); set("uPS", V.psize); set("uRes", res); set("uL", L); set("uDepth", 6); set("uEdge", V.edge); set("uPt", pt);
+      gl.uniform3fv(pr.u.uC1, c1);
+      gl.uniform3fv(pr.u.uC2, c2);
+      gl.bindVertexArray(vao);
+      gl.drawArrays(mode, 0, n);
+    }
+    gl.disable(gl.BLEND);
+
+    const half = V.cover * (1 + V.pulse * this.kick + V.pulse * 0.5 * this.bass), ctr = [0, 0.04];
+    const A = this.cur ? TT.a1 : TT.a0, Pv = this.cur ? TT.a0 : TT.a1;
+    this.cur ^= 1;
+    const pass = (pr, tgt) => { gl.bindFramebuffer(gl.FRAMEBUFFER, tgt ? tgt.f : null); gl.viewport(0, 0, tgt ? tgt.w : W, tgt ? tgt.h : H); gl.useProgram(pr.p); gl.bindVertexArray(this.vaoE); };
+    const tex = (pr, name, tx0, unit) => { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, tx0); gl.uniform1i(pr.u[name], unit); };
+    pass(T0.trail, A); tex(T0.trail, "uScene", TT.scene.t, 0); tex(T0.trail, "uPrev", Pv.t, 1); gl.uniform1f(T0.trail.u.uTrail, REDUCED ? 0 : V.trail); gl.drawArrays(gl.TRIANGLES, 0, 3);
+    pass(T0.bright, TT.h0); tex(T0.bright, "uTex", A.t, 0); gl.uniform1f(T0.bright.u.uTh, V.thresh); gl.drawArrays(gl.TRIANGLES, 0, 3);
+    const blur = (src, dst, dx, dy) => { pass(T0.blur, dst); tex(T0.blur, "uTex", src.t, 0); gl.uniform2f(T0.blur.u.uDir, (dx * V.bloomr) / dst.w, (dy * V.bloomr) / dst.h); gl.drawArrays(gl.TRIANGLES, 0, 3); };
+    blur(TT.h0, TT.h1, 1, 0); blur(TT.h1, TT.h0, 0, 1);
+    blur(TT.h0, TT.q0, 1, 0); blur(TT.q0, TT.q1, 0, 1);
+    const U = T0.comp.u;
+    pass(T0.comp, null);
+    tex(T0.comp, "uAcc", A.t, 0); tex(T0.comp, "uB1", TT.h0.t, 1); tex(T0.comp, "uB2", TT.q1.t, 2);
+    gl.uniform1f(U.uBloom, V.bloom); gl.uniform1f(U.uChroma, V.chroma); gl.uniform1f(U.uGrain, V.grain); gl.uniform1f(U.uVign, V.vign);
+    gl.uniform1f(U.uT, t); gl.uniform1f(U.uHalo, V.halo); gl.uniform1f(U.uBass, this.bass); gl.uniform1f(U.uCov, half); gl.uniform1f(U.uAsp, asp);
+    gl.uniform2f(U.uCtr, ctr[0], ctr[1]); gl.uniform3fv(U.uC1, c1); gl.uniform3fv(U.uC2, c2);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    // Pochette et titres : en CSS, au-dessus du canvas, calés sur la même géométrie que le halo.
+    const ch = this.cv.clientHeight, side = V.cover * ch, b = this.cvBox;
+    const src = k.$(".cover img")?.src || "";
+    if (src !== this.src) { this.src = src; this.img.src = src; }
+    b.style.width = b.style.height = side + "px";
+    b.style.top = ((1 - ctr[1]) * 0.5 * ch - side / 2) + "px";
+    b.style.marginLeft = -side / 2 + "px";
+    b.style.transform = "scale(" + (half / V.cover).toFixed(4) + ")";
+    if (now - (this.txT || 0) > 500) {
+      this.txT = now;
+      const glow = rgbs(c1, 0.9), glow2 = rgbs(c2, 0.9), r = (V.rim * (1.2 + this.bass * 1.5)).toFixed(2);
+      b.style.boxShadow = "0 0 0 1px rgba(255,255,255,.18), 0 0 " + 14 * r + "px " + 2 * r + "px " + glow + ", 0 0 " + 32 * r + "px " + glow2;
+      this.el.querySelector(".t1").textContent = k.$(".title")?.textContent || "";
+      this.el.querySelector(".t2").textContent = k.$(".artist")?.textContent || "";
+    }
+  }
+}
+function vzPersp(fy, a, n, f) {
+  const t = 1 / Math.tan(fy / 2), nf = 1 / (n - f);
+  return [t / a, 0, 0, 0, 0, t, 0, 0, 0, 0, (f + n) * nf, -1, 0, 0, 2 * f * n * nf, 0];
+}
+function vzLook(e, c, u) {
+  let zx = e[0] - c[0], zy = e[1] - c[1], zz = e[2] - c[2], l = Math.hypot(zx, zy, zz);
+  zx /= l; zy /= l; zz /= l;
+  let xx = u[1] * zz - u[2] * zy, xy = u[2] * zx - u[0] * zz, xz = u[0] * zy - u[1] * zx;
+  l = Math.hypot(xx, xy, xz);
+  xx /= l; xy /= l; xz /= l;
+  const yx = zy * xz - zz * xy, yy = zz * xx - zx * xz, yz = zx * xy - zy * xx;
+  return [xx, yx, zx, 0, xy, yy, zy, 0, xz, yz, zz, 0, -(xx * e[0] + xy * e[1] + xz * e[2]), -(yx * e[0] + yy * e[1] + yz * e[2]), -(zx * e[0] + zy * e[1] + zz * e[2]), 1];
+}
+function vzMul(a, b) {
+  const o = new Array(16);
+  for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) { let s = 0; for (let k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k]; o[c * 4 + r] = s; }
+  return o;
+}
+
 class NeonMediaCard extends HTMLElement {
   static getStubConfig(hass) {
     const ids = Object.keys(hass?.states ?? {});
@@ -596,6 +1079,9 @@ class NeonMediaCard extends HTMLElement {
     const c = { theme: "graphite", media_folder: "media-source://media_source/local", dlna_folder: "media-source://dlna_dms", entity: "", source: "", ...config };
     const dflt = { ...LOOK, ...EQ_LOOK, crossfade: XFADE, tiles_hide: TILES_HIDE };
     for (const k of Object.keys(dflt)) c[k] = clamp(num(config[k], dflt[k]), RANGES[k][0], RANGES[k][1]);
+    c.visu_open = config.visu_open === "full" ? "full" : "screen";
+    c.visu = { ...VISU };
+    for (const k of VISU_ED) c.visu[k] = clamp(num(config["visu_" + k], VISU[k]), RANGES["visu_" + k][0], RANGES["visu_" + k][1]);
     // seconde teinte non réglée : elle suit la teinte (écart historique de 55°)
     if (!Number.isFinite(+config.hue2) || config.hue2 === null || config.hue2 === "") c.hue2 = (c.hue + 55) % 360;
     c.index_url = typeof config.index_url === "string" && config.index_url.trim() ? config.index_url.trim() : DATA_BASE + "index.json";
@@ -669,6 +1155,7 @@ class NeonMediaCard extends HTMLElement {
 
   disconnectedCallback() {
     if (this._adopted) return;
+    this._visuClose();
     this._dwellStop();
     this._tagAb?.abort();
     this._tagFor = null;
@@ -881,7 +1368,7 @@ class NeonMediaCard extends HTMLElement {
   /* ── interactions ── */
   _onClick(e) {
     const tile = e.target.closest(".tile"), key = e.target.closest(".key"), tb = e.target.closest(".tb"), bar = e.target.closest(".bar");
-    if (e.target.closest(".np .cover")) { this._coverZoom(); return; }
+    if (e.target.closest(".np .cover")) { this._visuOpen(); return; }
     const pre = e.target.closest("[data-p]"), act = e.target.closest("[data-a]"), spi = e.target.closest("[data-sp]"), rdi = e.target.closest("[data-rd]");
     if (pre) this._eqSet(PRESETS[+pre.dataset.p][1].slice(), PRESETS[+pre.dataset.p][0]);
     else if (act) {
@@ -1625,6 +2112,29 @@ class NeonMediaCard extends HTMLElement {
     });
   }
 
+  // Pochette touchée : la visu plein écran, ou l'ancien agrandissement dans l'écran si WebGL2 manque.
+  _visuOpen(full = this._cfg.visu_open === "full") {
+    if (this._visu) return;
+    if (!this._visuKo) {
+      const v = new NeonVisu(this, !full);
+      if (v.open()) { this._visu = v; return; }
+      this._visuKo = true;
+    }
+    this._coverZoom();
+  }
+
+  _visuClose() {
+    const v = this._visu;
+    this._visu = null;
+    v?.close();
+  }
+
+  // Bouton ⛶ : appelé dans le geste de l'utilisateur, sinon le navigateur refuse le plein écran.
+  _visuFull() {
+    this._visuClose();
+    this._visuOpen(true);
+  }
+
   _coverZoom(on = !this._cvz) {
     this._cvz = on;
     this.$(".ui").classList.toggle("cvz", on);
@@ -1635,6 +2145,8 @@ class NeonMediaCard extends HTMLElement {
   _page(p) {
     const S = this.S;
     S.page = p;
+    // Des chargements reviennent à l'accueil d'eux-mêmes : seule une vraie autre page ferme la visu de l'écran.
+    if (this._visu?.inl && p !== "home") this._visuClose();
     if (p !== "home" && this._cvz) this._coverZoom(false);
     if (p === "home") this._idleArm();
     else { clearTimeout(this._idleT); this._setIdle(false); }
@@ -3555,7 +4067,8 @@ class NeonMediaCard extends HTMLElement {
     if (pp !== this._pp) { this.$(".pp").innerHTML = svg(pp); this._pp = pp; }
 
     const gl = this._gl;
-    if (!gl || !this._visible || document.hidden) return;
+    // Visu ouverte dans l'écran : elle le recouvre, l'aurore n'a pas besoin de tourner dessous.
+    if (!gl || !this._visible || document.hidden || this._visu?.inl) return;
     this._spectrum(t);
     const dt = Math.min(0.1, Math.max(0, t - (this._lt ?? t)));
     this._lt = t;
@@ -3611,6 +4124,9 @@ const LABELS = {
   eq_curve_glow: "Halo de la courbe", eq_fill: "Remplissage sous la courbe", eq_spec: "Spectre derrière la courbe",
   eq_thumb: "Taille des curseurs", eq_q: "Largeur des bandes (Q)", crossfade: "Fondu entre titres (s, 0 = coupé)", tiles_hide: "Replier les tuiles après (s sans geste, 0 = jamais)",
   eq_folder: "Dossier des préréglages .feq (URL, avec index.json)",
+  visu_open: "Toucher la pochette ouvre la visu",
+  visu_cover: "Taille de la pochette (fraction de l'écran)", visu_gain: "Sensibilité du spectre", visu_bloom: "Bloom",
+  visu_trail: "Traînées", visu_scale: "Résolution (fraction de l'écran, plus bas = moins de chauffe)",
   hue: "Teinte", hue2: "Seconde teinte (mélangée à la première)", vivid: "Éclat des couleurs (0 = pastel d'origine, 1 = couleur pure)", glow: "Halo", glass: "Opacité du verre", blur: "Flou du verre (px)", aurora: "Aurore", text: "Taille du texte",
 };
 
@@ -3651,6 +4167,9 @@ class NeonMediaCardEditor extends HTMLElement {
         ...Object.keys(LOOK).map(sl), sl("tiles_hide")] },
       { type: "expandable", name: "eqx", flatten: true, title: tx("Égaliseur et fondu"),
         schema: [...Object.keys(EQ_LOOK).map(sl), sl("crossfade"), { name: "eq_folder", selector: { text: {} } }] },
+      { type: "expandable", name: "vzx", flatten: true, title: tx("Visu plein écran"), schema: [
+        { name: "visu_open", selector: { select: { mode: "dropdown", options: [{ value: "screen", label: tx("Dans l'écran de la carte (⛶ pour le plein écran)") }, { value: "full", label: tx("En plein écran") }] } } },
+        ...VISU_ED.map((k) => sl("visu_" + k))] },
     ];
   }
 
@@ -3669,7 +4188,8 @@ class NeonMediaCardEditor extends HTMLElement {
     }
     this._form.hass = this._hass;
     this._form.schema = this._schema();
-    this._form.data = { theme: "graphite", font: "system", ...LOOK, hue2: (num(this._config.hue, LOOK.hue) + 55) % 360, ...EQ_LOOK, crossfade: XFADE, tiles_hide: TILES_HIDE, ...this._config };
+    this._form.data = { theme: "graphite", font: "system", ...LOOK, hue2: (num(this._config.hue, LOOK.hue) + 55) % 360, ...EQ_LOOK, crossfade: XFADE, tiles_hide: TILES_HIDE,
+      visu_open: "screen", ...Object.fromEntries(VISU_ED.map((k) => ["visu_" + k, VISU[k]])), ...this._config };
   }
 }
 
