@@ -101,9 +101,11 @@ The card is wide by design (a car stereo is about 2:1). It fits best in a full-w
 | `glow` | number | `0.8` | Glow (0–1.5) |
 | `glass` / `blur` | number | `0.12` / `18` | Glass opacity (0–0.4) and blur in px (0–40) |
 | `aurora` | number | `0.6` | Background aurora (0–1.5) |
+| `fond` | number | `0.75` | Now-playing backdrop: the current cover, blurred, behind the title area (`0` = off, up to `1`) |
 | `text` | number | `1.0` | Text size (0.7–1.4) |
 | `tiles_hide` | number | `15` | Fold the tiles after this many seconds without a gesture (`0` = never) |
 | `crossfade` | number | `4` | Crossfade between tracks, in seconds (`0` = cut) |
+| `sleep_after` | number | `5` | Minutes without playback or gesture before the screen falls asleep: the visuals stop and a dim clock stays (`0` = never). Any touch, key or wheel wakes it, and starting playback wakes it too |
 | `visu_open` | string | `screen` | What a tap on the cover opens: `screen` (the visualizer inside the card, ⛶ for full screen) or `full` (straight to full screen) |
 | `visu_cover` | number | `0.32` | Visualizer: cover size, as a fraction of the screen height (0.12–0.7) |
 | `visu_gain` | number | `0.5` | Visualizer: spectrum sensitivity (0.3–3) |
@@ -111,7 +113,7 @@ The card is wide by design (a car stereo is about 2:1). It fits best in a full-w
 | `visu_scale` | number | `0.7` | Visualizer: render resolution, as a fraction of the screen's (0.35–1). Lower it if a tablet runs warm |
 | `eq_curve_glow`, `eq_fill`, `eq_spec`, `eq_thumb`, `eq_q` | number | `1.0`, `0.18`, `0.55`, `1.0`, `1.4` | Equalizer look: curve glow, fill under the curve, spectrum behind the curve, handle size, band width (Q) |
 
-Everything on the **Settings** page of the card (faceplate, font, palette, hues, glow, glass, text size, tile folding, crossfade) can also be changed there, on each device. Those choices win over the card configuration on that device; each one has a reset button.
+Everything on the **Settings** page of the card (faceplate, font, palette, hues, glow, glass, text size, cover backdrop, tile folding, screen sleep, crossfade) can also be changed there, on each device. Those choices win over the card configuration on that device; each one has a reset button.
 
 ## 🧩 Optional server-side helpers (pyscript)
 

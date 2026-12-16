@@ -1,7 +1,7 @@
 // neon-media-card : façade d'autoradio double DIN, écran WebGL (aurore + spectre LED) sous du verre HTML.
 // Sources : dossier de médias HA et DLNA lus par le navigateur (vrai spectre via AnalyserNode),
 // Spotify piloté par son media_player (le son sort ailleurs : spectre simulé).
-const VERSION = "0.19.2";
+const VERSION = "0.21.1";
 const TAG = "neon-media-card";
 const OLD_TAG = "autoradio-card"; // nom jusqu'à la 0.16 : alias du type et reprise des réglages par appareil
 const MODULE_URL = new URL(import.meta.url);
@@ -17,10 +17,10 @@ try {
 const Q = MODULE_URL.search; // ?hacstag=… propagé aux sous-fichiers pour casser le cache avec la card
 
 // Valeurs réglées à l'œil au banc d'essai (ha-card-preview-bench, 2026-11-17) : ne pas les rechoisir au jugé.
-const LOOK = { hue: 217, hue2: 272, vivid: 0, glow: 0.8, glass: 0.12, blur: 18, aurora: 0.6, text: 1.0 };
+const LOOK = { hue: 217, hue2: 272, vivid: 0, glow: 0.8, glass: 0.12, blur: 18, aurora: 0.6, text: 1.0, fond: 0.75 };
 const RANGES = {
   hue: [0, 360, 1], glow: [0, 1.5, 0.05], glass: [0, 0.4, 0.01],
-  blur: [0, 40, 1], aurora: [0, 1.5, 0.05], text: [0.7, 1.4, 0.05], hue2: [0, 360, 1], vivid: [0, 1, 0.05],
+  blur: [0, 40, 1], aurora: [0, 1.5, 0.05], text: [0.7, 1.4, 0.05], hue2: [0, 360, 1], vivid: [0, 1, 0.05], fond: [0, 1, 0.05],
 };
 const THEMES = ["graphite", "anthracite", "silver", "black"];
 // Polices : [clé, famille, graisses]. Fichiers woff2 latin de Google Fonts inchangés (SIL OFL 1.1), font-<clé>.woff2 à côté du module,
@@ -113,8 +113,11 @@ const EN = {
   "Opacité du verre": "Glass opacity",
   "Flou du verre": "Glass blur",
   "Aurore": "Aurora",
+  "Fond pochette": "Cover backdrop",
+  "Fond de la zone en lecture : la pochette, floutée": "Now-playing backdrop: the blurred cover",
   "Taille du texte": "Text size",
   "Replier les tuiles": "Collapse tiles",
+  "Éteindre l'écran": "Screen off",
   "Fondu entre titres": "Crossfade",
   "Système": "System",
   "Configuration invalide": "Invalid configuration",
@@ -315,6 +318,7 @@ const EN = {
   "Largeur des bandes (Q)": "Band width (Q)",
   "Fondu entre titres (s, 0 = coupé)": "Crossfade (s, 0 = off)",
   "Replier les tuiles après (s sans geste, 0 = jamais)": "Collapse tiles after (s without touch, 0 = never)",
+  "Éteindre l'écran après (min sans lecture ni geste, 0 = jamais)": "Turn the screen off after (min without playback or touch, 0 = never)",
   "Dossier des préréglages .feq (URL, avec index.json)": "Folder of .feq presets (URL, with index.json)",
   "Seconde teinte (mélangée à la première)": "Second hue (blended with the first)",
   "Éclat des couleurs (0 = pastel d'origine, 1 = couleur pure)": "Color vividness (0 = original pastel, 1 = pure color)",
@@ -430,21 +434,23 @@ const PRESETS = [
 const EQ_LOOK = { eq_curve_glow: 1.0, eq_fill: 0.18, eq_spec: 0.55, eq_thumb: 1.0, eq_q: 1.4 };
 const XFADE = 4;
 const TILES_HIDE = 15;
+const SLEEP_AFTER = 5; // min sans lecture ni geste avant la veilleuse horloge
 // Page Réglages : ce qu'on règle sur l'appareil, gardé dans ce navigateur et prioritaire sur la config de la carte.
 // Palettes : [nom, teinte, seconde teinte]. La première est l'aspect par défaut.
 const PALETTES = [["Origine", 217, 272], ["Tokyo", 188, 318], ["Vapor", 275, 175], ["Boréale", 150, 200], ["Glace", 195, 230],
   ["Coucher", 18, 330], ["Braise", 2, 32], ["Ambre", 32, 48], ["Jade", 160, 95], ["Améthyste", 265, 300]];
 const SET_UI = {
   hue: ["Teinte", (v) => v + "°"], hue2: ["Seconde teinte", (v) => v + "°"], vivid: ["Éclat des couleurs", (v) => Math.round(v * 100) + " %"], glow: ["Halo", (v) => v.toFixed(2)], glass: ["Opacité du verre", (v) => v.toFixed(2)],
-  blur: ["Flou du verre", (v) => v + " px"], aurora: ["Aurore", (v) => v.toFixed(2)], text: ["Taille du texte", (v) => Math.round(v * 100) + " %"],
-  tiles_hide: ["Replier les tuiles", (v) => (v ? tx("après ") + v + " s" : tx("jamais"))], crossfade: ["Fondu entre titres", (v) => (v ? v + " s" : tx("coupé"))],
+  blur: ["Flou du verre", (v) => v + " px"], aurora: ["Aurore", (v) => v.toFixed(2)], text: ["Taille du texte", (v) => Math.round(v * 100) + " %"], fond: ["Fond pochette", (v) => (v ? Math.round(v * 100) + " %" : tx("coupé"))],
+  tiles_hide: ["Replier les tuiles", (v) => (v ? tx("après ") + v + " s" : tx("jamais"))],
+  sleep_after: ["Éteindre l'écran", (v) => (v ? tx("après ") + v + " min" : tx("jamais"))], crossfade: ["Fondu entre titres", (v) => (v ? v + " s" : tx("coupé"))],
 };
 const SET_KEYS = ["theme", "font", "palette_ha", ...Object.keys(SET_UI)];
 const WAKE_ZONE = 0.335; // largeur de la colonne des tuiles (grid-template-columns de .ui dans neon-media-card.css)
 const WAKE_DWELL = 600; // ms d'arrêt de la souris dans cette zone avant de rouvrir : un simple passage ne compte pas
 Object.assign(RANGES, {
   eq_curve_glow: [0, 2, 0.05], eq_fill: [0, 0.6, 0.01], eq_spec: [0, 1, 0.05], eq_thumb: [0.6, 1.6, 0.05], eq_q: [0.5, 3, 0.1],
-  crossfade: [0, 12, 1], tiles_hide: [0, 120, 5],
+  crossfade: [0, 12, 1], tiles_hide: [0, 120, 5], sleep_after: [0, 60, 1],
 });
 
 // Fichiers .feq de foobar2000 : 18 gains en dB, un par ligne, sur ces bandes ; ramenés à nos 10 octaves en log2 f.
@@ -1077,7 +1083,7 @@ class NeonMediaCard extends HTMLElement {
     if (this._adopted) { this._adopted.setConfig(config); return; }
     config = { ...config, ...this._setLoad() };
     const c = { theme: "graphite", media_folder: "media-source://media_source/local", dlna_folder: "media-source://dlna_dms", entity: "", source: "", ...config };
-    const dflt = { ...LOOK, ...EQ_LOOK, crossfade: XFADE, tiles_hide: TILES_HIDE };
+    const dflt = { ...LOOK, ...EQ_LOOK, crossfade: XFADE, tiles_hide: TILES_HIDE, sleep_after: SLEEP_AFTER };
     for (const k of Object.keys(dflt)) c[k] = clamp(num(config[k], dflt[k]), RANGES[k][0], RANGES[k][1]);
     c.visu_open = config.visu_open === "full" ? "full" : "screen";
     c.visu = { ...VISU };
@@ -1138,6 +1144,8 @@ class NeonMediaCard extends HTMLElement {
       LIVE.add(this);
     }
     if (!this._gl && !this._glFailed) this._initGL();
+    this._lastAct = performance.now();
+    this._setSleep(false);
     this._idleArm();
     this._loop();
   }
@@ -1186,7 +1194,7 @@ class NeonMediaCard extends HTMLElement {
       '<div class="keys">' + KEYS.map((k) => '<button class="key" data-k="' + k[0] + '" aria-label="' + tx(k[1]) + '"><span>' + svg(k[0]) + "</span></button>").join("") + "</div>" +
       '<div class="knob" role="slider" tabindex="0" aria-label="Volume" aria-valuemin="0" aria-valuemax="100">' +
       '<div class="cap"></div><svg viewBox="0 0 100 100"><circle class="trk" cx="50" cy="50" r="46"/><circle class="arc" cx="50" cy="50" r="46" transform="rotate(135 50 50)"/></svg></div>' +
-      '<div class="screen"><canvas></canvas><div class="ui">' +
+      '<div class="screen"><canvas></canvas><div class="nite" aria-hidden="true"></div><div class="ui">' +
       '<header class="status"><span class="clock">--:--</span>' +
       '<span class="pill"><i></i><span class="srcn"></span></span><span class="sp"></span>' +
       '<span class="pill"><span class="ic">' + svg("out") + '</span><span class="outn"></span></span>' +
@@ -1316,6 +1324,7 @@ class NeonMediaCard extends HTMLElement {
     st.setProperty("--glow", c.glow);
     st.setProperty("--glass", c.glass);
     st.setProperty("--blur", c.blur + "px");
+    st.setProperty("--fond", c.fond);
     st.setProperty("--ts", c.text);
     st.setProperty("--cg", c.eq_curve_glow);
     st.setProperty("--thumb", c.eq_thumb);
@@ -1367,6 +1376,8 @@ class NeonMediaCard extends HTMLElement {
 
   /* ── interactions ── */
   _onClick(e) {
+    // Toucher qui vient de rallumer l'écran : sans ça, réveiller sur POWER couperait la musique.
+    if (this._wokeAt) { const w = performance.now() - this._wokeAt < 1000; this._wokeAt = 0; if (w) return; }
     const tile = e.target.closest(".tile"), key = e.target.closest(".key"), tb = e.target.closest(".tb"), bar = e.target.closest(".bar");
     if (e.target.closest(".np .cover")) { this._visuOpen(); return; }
     const pre = e.target.closest("[data-p]"), act = e.target.closest("[data-a]"), spi = e.target.closest("[data-sp]"), rdi = e.target.closest("[data-rd]");
@@ -1677,6 +1688,15 @@ class NeonMediaCard extends HTMLElement {
   // Repliées, les tuiles ne reviennent au survol que si la souris s'attarde WAKE_DWELL ms sur leur emplacement
   // (bande de droite de l'écran) ; la molette règle le volume et ne les rouvre pas. Clic, toucher, clavier : partout sauf sur les commandes du lecteur.
   _wake(e) {
+    // Écran en veille : seul un vrai geste le rallume ; le clic qui suit ce toucher est avalé (_onClick).
+    if (this._sleep) {
+      if (e && (e.type === "pointerdown" || e.type === "keydown" || e.type === "wheel")) {
+        if (e.type === "pointerdown") this._wokeAt = performance.now();
+        this._setSleep(false);
+      }
+      return;
+    }
+    if (e?.type !== "pointerleave") this._lastAct = performance.now();
     if (this._idle && e && (e.type === "wheel" || e.type === "pointerleave")) { this._dwellStop(); return; }
     if (this._idle && e && e.type === "pointermove" && e.pointerType !== "touch") {
       const r = this.$(".ui").getBoundingClientRect();
@@ -1705,6 +1725,23 @@ class NeonMediaCard extends HTMLElement {
   _dwellStop() {
     clearTimeout(this._dwellT);
     this._dwellT = null;
+  }
+
+  /* ── veille : sleep_after min sans lecture ni geste → veilleuse horloge, rendu WebGL coupé, boucle à 1 image/s ── */
+  _setSleep(on) {
+    if (!this._built || !!this._sleep === on) return;
+    this._sleep = on;
+    this._scr.classList.toggle("sleep", on);
+    if (on) {
+      this._visuClose(); // sa boucle tourne à part, à pleine cadence
+      clearTimeout(this._idleT);
+      this._dwellStop();
+      this.$(".nite").textContent = this._clock || "";
+    } else {
+      this._lastAct = performance.now();
+      this._idleArm();
+      this._loop();
+    }
   }
 
   _setIdle(on) {
@@ -2898,7 +2935,7 @@ class NeonMediaCard extends HTMLElement {
     FONTS.forEach(fontLoad);
     h += '<p class="sph">' + tx("Écran") + '</p><div class="setr' + mod("font") + '"><span class="nm">' + tx("Police") + '<small>' + tx(FONTS.find((f) => f[0] === c.font)[1]) +
       '</small></span><span class="setc">' + FONTS.map((f) => '<button class="chip' + (c.font === f[0] ? " on" : "") + '" data-a="setfont" data-o="' + f[0] +
-      '" style="font-family:' + esc(fontStack(f)) + '">' + tx(f[1]) + "</button>").join("") + "</span>" + rst("font") + "</div>" + ["glow", "glass", "blur", "aurora", "text", "tiles_hide"].map(sl).join("");
+      '" style="font-family:' + esc(fontStack(f)) + '">' + tx(f[1]) + "</button>").join("") + "</span>" + rst("font") + "</div>" + ["glow", "glass", "blur", "aurora", "fond", "text", "tiles_hide", "sleep_after"].map(sl).join("");
     h += '<p class="sph">' + tx("Son") + '</p>' + sl("crossfade");
     const lib = S.libs.mp3;
     h += '<p class="sph">' + tx("Bibliothèque") + '</p>' + btn("setlib", svg(TILES.find((t) => t.id === "mp3").ic), tx("Relire le dossier MP3"),
@@ -4035,11 +4072,14 @@ class NeonMediaCard extends HTMLElement {
   _loop() {
     cancelAnimationFrame(this._raf);
     clearTimeout(this._tick);
+    // _frame peut relancer la boucle (réveil) : l'ancienne s'arrête sans reprogrammer, sinon deux boucles tourneraient.
+    const gen = (this._lg = (this._lg || 0) + 1);
     const frame = (now) => {
-      if (!this.isConnected) return;
+      if (!this.isConnected || gen !== this._lg) return;
       this._frame(now || performance.now());
-      // Sans animation : quatre images par seconde suffisent à l'horloge et à la progression.
-      if (REDUCED) this._tick = setTimeout(() => frame(performance.now()), 250);
+      if (gen !== this._lg) return;
+      // Sans animation : quatre images par seconde suffisent à l'horloge et à la progression ; en veille, une seule.
+      if (REDUCED || this._sleep) this._tick = setTimeout(() => frame(performance.now()), this._sleep ? 1000 : 250);
       else this._raf = requestAnimationFrame(frame);
     };
     frame();
@@ -4062,9 +4102,13 @@ class NeonMediaCard extends HTMLElement {
     this.$(".t0").textContent = live && (this._rmE() || idle) ? "" : fmt(pos);
     this.$(".t1").textContent = live ? tx("EN DIRECT") : dur ? "-" + fmt(dur - pos) : "--:--";
     const d = new Date(), clock = String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
-    if (clock !== this._clock) { this.$(".clock").textContent = clock; this._clock = clock; }
-    const pp = this._playing() ? "pause" : "play";
+    if (clock !== this._clock) { this.$(".clock").textContent = this.$(".nite").textContent = clock; this._clock = clock; }
+    const pl = this._playing(), pp = pl ? "pause" : "play";
     if (pp !== this._pp) { this.$(".pp").innerHTML = svg(pp); this._pp = pp; }
+    // Veille : une lecture, même lancée ailleurs (Spotify, sortie suivie), compte comme une activité et rallume l'écran.
+    if (pl) this._lastAct = now;
+    if (this._sleep) { if (pl) this._setSleep(false); return; }
+    if (c.sleep_after && now - (this._lastAct ??= now) > c.sleep_after * 60000) { this._setSleep(true); return; }
 
     const gl = this._gl;
     // Visu ouverte dans l'écran : elle le recouvre, l'aurore n'a pas besoin de tourner dessous.
@@ -4123,11 +4167,12 @@ const LABELS = {
   palette_ha: "Couleurs du thème Home Assistant (remplacent les teintes)",
   eq_curve_glow: "Halo de la courbe", eq_fill: "Remplissage sous la courbe", eq_spec: "Spectre derrière la courbe",
   eq_thumb: "Taille des curseurs", eq_q: "Largeur des bandes (Q)", crossfade: "Fondu entre titres (s, 0 = coupé)", tiles_hide: "Replier les tuiles après (s sans geste, 0 = jamais)",
+  sleep_after: "Éteindre l'écran après (min sans lecture ni geste, 0 = jamais)",
   eq_folder: "Dossier des préréglages .feq (URL, avec index.json)",
   visu_open: "Toucher la pochette ouvre la visu",
   visu_cover: "Taille de la pochette (fraction de l'écran)", visu_gain: "Sensibilité du spectre", visu_bloom: "Bloom",
   visu_trail: "Traînées", visu_scale: "Résolution (fraction de l'écran, plus bas = moins de chauffe)",
-  hue: "Teinte", hue2: "Seconde teinte (mélangée à la première)", vivid: "Éclat des couleurs (0 = pastel d'origine, 1 = couleur pure)", glow: "Halo", glass: "Opacité du verre", blur: "Flou du verre (px)", aurora: "Aurore", text: "Taille du texte",
+  hue: "Teinte", hue2: "Seconde teinte (mélangée à la première)", vivid: "Éclat des couleurs (0 = pastel d'origine, 1 = couleur pure)", glow: "Halo", glass: "Opacité du verre", blur: "Flou du verre (px)", aurora: "Aurore", fond: "Fond pochette (0 = coupé)", text: "Taille du texte",
 };
 
 class NeonMediaCardEditor extends HTMLElement {
@@ -4164,7 +4209,7 @@ class NeonMediaCardEditor extends HTMLElement {
       { type: "expandable", name: "look", flatten: true, title: tx("Aspect"), schema: [
         { name: "font", selector: { select: { mode: "dropdown", options: FONTS.map((f) => ({ value: f[0], label: tx(f[1]) })) } } },
         { name: "palette_ha", selector: { boolean: {} } },
-        ...Object.keys(LOOK).map(sl), sl("tiles_hide")] },
+        ...Object.keys(LOOK).map(sl), sl("tiles_hide"), sl("sleep_after")] },
       { type: "expandable", name: "eqx", flatten: true, title: tx("Égaliseur et fondu"),
         schema: [...Object.keys(EQ_LOOK).map(sl), sl("crossfade"), { name: "eq_folder", selector: { text: {} } }] },
       { type: "expandable", name: "vzx", flatten: true, title: tx("Visu plein écran"), schema: [
@@ -4188,7 +4233,7 @@ class NeonMediaCardEditor extends HTMLElement {
     }
     this._form.hass = this._hass;
     this._form.schema = this._schema();
-    this._form.data = { theme: "graphite", font: "system", ...LOOK, hue2: (num(this._config.hue, LOOK.hue) + 55) % 360, ...EQ_LOOK, crossfade: XFADE, tiles_hide: TILES_HIDE,
+    this._form.data = { theme: "graphite", font: "system", ...LOOK, hue2: (num(this._config.hue, LOOK.hue) + 55) % 360, ...EQ_LOOK, crossfade: XFADE, tiles_hide: TILES_HIDE, sleep_after: SLEEP_AFTER,
       visu_open: "screen", ...Object.fromEntries(VISU_ED.map((k) => ["visu_" + k, VISU[k]])), ...this._config };
   }
 }
