@@ -1,7 +1,7 @@
 // neon-media-card : façade d'autoradio double DIN, écran WebGL (aurore + spectre LED) sous du verre HTML.
 // Sources : dossier de médias HA et DLNA lus par le navigateur (vrai spectre via AnalyserNode),
 // Spotify piloté par son media_player (le son sort ailleurs : spectre simulé).
-const VERSION = "0.21.1";
+const VERSION = "0.22.3";
 const TAG = "neon-media-card";
 const OLD_TAG = "autoradio-card"; // nom jusqu'à la 0.16 : alias du type et reprise des réglages par appareil
 const MODULE_URL = new URL(import.meta.url);
@@ -65,6 +65,7 @@ const I = {
   pause: '<rect x="6" y="4.5" width="4" height="15" rx="1"/><rect x="14" y="4.5" width="4" height="15" rx="1"/>',
   shuffle: '<path d="M3 7h3.5c4 0 6 10 10 10H21M3 17h3.5c1.7 0 3-1.8 4-4M14 7.5c.8-.3 1.6-.5 2.5-.5H21M18 4l3 3-3 3M18 14l3 3-3 3"/>',
   repeat: '<path d="M4 11V9a3 3 0 0 1 3-3h12M17 3l3 3-3 3M20 13v2a3 3 0 0 1-3 3H5M7 21l-3-3 3-3"/>',
+  repeat1: '<path d="M4 11V9a3 3 0 0 1 3-3h12M17 3l3 3-3 3M20 13v2a3 3 0 0 1-3 3H5M7 21l-3-3 3-3M10.5 10.6l1.7-1.1v5.6"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   x: '<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>',
   grip: '<path d="M7 7h10M7 12h10M7 17h10"/>',
@@ -126,6 +127,8 @@ const EN = {
   "Lecture": "Play",
   "Suivant": "Next",
   "Répéter": "Repeat",
+  "Répéter tout": "Repeat all",
+  "Répéter le titre": "Repeat one",
   "Appui long : relire la bibliothèque": "Long press: rescan the library",
   "Personnalisée": "Custom",
   "Personnalisé": "Custom",
@@ -355,7 +358,7 @@ const LONG_MS = 650;
 // Bits MediaPlayerEntityFeature : sans appareil actif, l'intégration Spotify n'annonce que SELECT_SOURCE.
 const SP_PLAY = 16384, SP_PLAY_MEDIA = 512, SP_BROWSE = 131072;
 // Lecteurs de la maison : fonctions media_player utilisées par la page Sorties.
-const MP_SEEK = 2, MP_PREV = 16, MP_NEXT = 32, MP_ON = 128, MP_STOP = 4096, MP_ENQUEUE = 2097152;
+const MP_SEEK = 2, MP_PREV = 16, MP_NEXT = 32, MP_ON = 128, MP_STOP = 4096, MP_REPEAT = 262144, MP_ENQUEUE = 2097152;
 const PAL_MS = 450; // fondu entre deux palettes
 const XQ = 0.8; // durée du fondu sur précédent/suivant (s)
 const OUT_DFLT = [];
@@ -446,8 +449,9 @@ const SET_UI = {
   sleep_after: ["Éteindre l'écran", (v) => (v ? tx("après ") + v + " min" : tx("jamais"))], crossfade: ["Fondu entre titres", (v) => (v ? v + " s" : tx("coupé"))],
 };
 const SET_KEYS = ["theme", "font", "palette_ha", ...Object.keys(SET_UI)];
-const WAKE_ZONE = 0.335; // largeur de la colonne des tuiles (grid-template-columns de .ui dans neon-media-card.css)
-const WAKE_DWELL = 600; // ms d'arrêt de la souris dans cette zone avant de rouvrir : un simple passage ne compte pas
+// Tuiles repliées, la zone de lecture occupe toute la largeur : seule une bande au bord droit les rouvre, sinon une souris qui traîne sur le titre ou les commandes les ferait revenir.
+const WAKE_ZONE = 0.14; // fraction de la largeur de l'écran, depuis le bord droit
+const WAKE_DWELL = 1500; // ms d'arrêt de la souris dans cette bande avant de rouvrir : un simple passage ne compte pas
 Object.assign(RANGES, {
   eq_curve_glow: [0, 2, 0.05], eq_fill: [0, 0.6, 0.01], eq_spec: [0, 1, 0.05], eq_thumb: [0.6, 1.6, 0.05], eq_q: [0.5, 3, 0.1],
   crossfade: [0, 12, 1], tiles_hide: [0, 120, 5], sleep_after: [0, 60, 1],
@@ -1144,8 +1148,9 @@ class NeonMediaCard extends HTMLElement {
       LIVE.add(this);
     }
     if (!this._gl && !this._glFailed) this._initGL();
+    // Rien ne joue : la carte s'affiche en veilleuse, un survol ou un toucher la rallume.
     this._lastAct = performance.now();
-    this._setSleep(false);
+    this._setSleep(!!this._cfg.sleep_after && !this._playing());
     this._idleArm();
     this._loop();
   }
@@ -1520,7 +1525,14 @@ class NeonMediaCard extends HTMLElement {
       if (el) el.textContent = this._tileSub(tile.id);
     }
     this.$('.tb[data-t="shuffle"]').classList.toggle("on", S.src === "spotify" ? !!this._spState()?.attributes?.shuffle : S.shuffle);
-    this.$('.tb[data-t="repeat"]').classList.toggle("on", S.src === "spotify" ? (this._spState()?.attributes?.repeat ?? "off") !== "off" : S.repeat);
+    const rep = S.src === "spotify" ? this._spState()?.attributes?.repeat ?? "off" : S.repeat === "one" ? "one" : S.repeat ? "all" : "off";
+    const rb = this.$('.tb[data-t="repeat"]');
+    rb.classList.toggle("on", rep !== "off");
+    if (rb.dataset.m !== rep) { // trois états : coupé, tout, un seul titre (icône avec le 1)
+      rb.dataset.m = rep;
+      rb.querySelector("span").innerHTML = svg(rep === "one" ? "repeat1" : "repeat");
+      rb.setAttribute("aria-label", tx(rep === "one" ? "Répéter le titre" : rep === "all" ? "Répéter tout" : "Répéter"));
+    }
     if (S.src !== "spotify") this._showTrack();
   }
 
@@ -1686,11 +1698,11 @@ class NeonMediaCard extends HTMLElement {
   }
 
   // Repliées, les tuiles ne reviennent au survol que si la souris s'attarde WAKE_DWELL ms sur leur emplacement
-  // (bande de droite de l'écran) ; la molette règle le volume et ne les rouvre pas. Clic, toucher, clavier : partout sauf sur les commandes du lecteur.
+  // (mince bande au bord droit de l'écran) ; la molette règle le volume et ne les rouvre pas. Clic, toucher, clavier : partout sauf sur les commandes du lecteur.
   _wake(e) {
-    // Écran en veille : seul un vrai geste le rallume ; le clic qui suit ce toucher est avalé (_onClick).
+    // Écran en veille : un survol à la souris ou un geste le rallume ; le clic qui suit un toucher est avalé (_onClick).
     if (this._sleep) {
-      if (e && (e.type === "pointerdown" || e.type === "keydown" || e.type === "wheel")) {
+      if (e && (e.type === "pointerdown" || e.type === "keydown" || e.type === "wheel" || (e.type === "pointermove" && e.pointerType !== "touch"))) {
         if (e.type === "pointerdown") this._wokeAt = performance.now();
         this._setSleep(false);
       }
@@ -1701,7 +1713,7 @@ class NeonMediaCard extends HTMLElement {
     if (this._idle && e && e.type === "pointermove" && e.pointerType !== "touch") {
       const r = this.$(".ui").getBoundingClientRect();
       const inZone = e.clientX >= r.right - r.width * WAKE_ZONE && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
-      if (!inZone) this._dwellStop();
+      if (!inZone || e.target?.closest?.(".tb, .bar, .knob")) this._dwellStop();
       else this._dwellT ||= setTimeout(() => { this._dwellT = null; this._setIdle(false); this._idleArm(); }, WAKE_DWELL);
       return;
     }
@@ -1791,7 +1803,7 @@ class NeonMediaCard extends HTMLElement {
       if (TILES.some((t) => t.src && t.id === v.src)) o.src = v.src;
       if (Number.isFinite(v.vol)) o.vol = clamp(Math.round(v.vol), 0, 100);
       if (typeof v.shuffle === "boolean") o.shuffle = v.shuffle;
-      if (typeof v.repeat === "boolean") o.repeat = v.repeat;
+      if (typeof v.repeat === "boolean" || v.repeat === "one") o.repeat = v.repeat;
       if (typeof v.out === "string" && (!v.out || v.out.startsWith("media_player."))) o.out = v.out;
       return o;
     } catch (e) {
@@ -1984,6 +1996,7 @@ class NeonMediaCard extends HTMLElement {
 
   _nextIdx(d, auto) {
     const S = this.S;
+    if (auto && S.repeat === "one" && S.queue.length) return S.idx; // fin de titre en « répéter le titre » ; les boutons suivant/précédent avancent toujours
     if (S.shuffle && S.queue.length > 1) {
       const j = d > 0 ? this._shufPeek() : -1;
       return j >= 0 ? j : (S.idx + 1 + Math.floor(Math.random() * (S.queue.length - 1))) % S.queue.length;
@@ -2552,10 +2565,21 @@ class NeonMediaCard extends HTMLElement {
     else { S.shuffle = !S.shuffle; this._playSave(); this._showSource(); }
   }
 
+  // Coupé → tout → un seul titre → coupé (même ordre que Spotify).
   _toggleRepeat() {
     const S = this.S;
-    if (S.src === "spotify") this._call("repeat_set", { repeat: (this._spState()?.attributes?.repeat ?? "off") === "off" ? "all" : "off" });
-    else { S.repeat = !S.repeat; this._playSave(); this._showSource(); }
+    if (S.src === "spotify") {
+      const r = this._spState()?.attributes?.repeat ?? "off";
+      this._call("repeat_set", { repeat: r === "off" ? "all" : r === "all" ? "one" : "off" });
+      return;
+    }
+    S.repeat = !S.repeat ? true : S.repeat === true ? "one" : false;
+    this._playSave();
+    // Sortie externe pilotée par la carte : le lecteur boucle lui-même le titre courant (sa file ne contient plus que lui, voir _rmAhead).
+    if (this._rmE() && this._rmOwn() && this._rmHas(MP_REPEAT)) this._rmCall("repeat_set", { repeat: S.repeat === "one" ? "one" : "off" });
+    // En sortant de « un seul titre », la file du lecteur ne contient que le titre en cours : on la recomplète.
+    if (this._rmE() && this._rmOwn() && this._rm?.win) this._rmFill(this._rmTok);
+    this._showSource();
   }
 
   /* ── lecteurs de la maison : la carte garde la file, le lecteur joue ── */
@@ -2604,6 +2628,7 @@ class NeonMediaCard extends HTMLElement {
   // Titres suivants dans l'ordre de la carte (aléatoire compris), sans doublon.
   _rmAhead(from, n) {
     const S = this.S, L = S.queue.length, out = [], seen = new Set([from]);
+    if (S.repeat === "one") return out; // un seul titre en file : le lecteur le répète, ou la carte le relance à sa fin
     let j = from;
     while (out.length < n && seen.size < L) {
       if (S.shuffle) { do j = Math.floor(Math.random() * L); while (seen.has(j)); }
@@ -2633,10 +2658,11 @@ class NeonMediaCard extends HTMLElement {
     if (tr.live) { if (!(await this._rmCall("play_media", { media_content_id: this._rdRemoteId(tr), media_content_type: "music" }))) this._rm.own = false; return; }
     const play = (t, enqueue) => this._rmCall("play_media", { media_content_id: t.id, media_content_type: "music", ...(enqueue ? { enqueue } : {}) });
     if (!this._rmHas(MP_ENQUEUE | MP_NEXT)) { if (!(await play(tr))) this._rm.own = false; return; }
-    // File du lecteur : son aléatoire et sa répétition coupés, l'ordre est celui de la carte.
+    // File du lecteur : son aléatoire coupé, l'ordre est celui de la carte ; sa répétition aussi, sauf « un seul titre » qu'il boucle lui-même.
     const a = this._rmSt().attributes || {};
     if (a.shuffle) await this._rmCall("shuffle_set", { shuffle: false });
-    if (a.repeat && a.repeat !== "off") await this._rmCall("repeat_set", { repeat: "off" });
+    const want = S.repeat === "one" && this._rmHas(MP_REPEAT) ? "one" : "off";
+    if ((a.repeat || "off") !== want) await this._rmCall("repeat_set", { repeat: want });
     if (tok !== this._rmTok) return;
     if (!(await play(tr, "replace"))) { this._rm.own = false; return; }
     this._rm.win = [S.idx];
