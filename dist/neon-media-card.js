@@ -1,7 +1,7 @@
 // neon-media-card : façade d'autoradio double DIN, écran WebGL (aurore + spectre LED) sous du verre HTML.
 // Sources : dossier de médias HA et DLNA lus par le navigateur (vrai spectre via AnalyserNode),
 // Spotify piloté par son media_player (le son sort ailleurs : spectre simulé).
-const VERSION = "0.22.3";
+const VERSION = "0.22.4";
 const TAG = "neon-media-card";
 const OLD_TAG = "autoradio-card"; // nom jusqu'à la 0.16 : alias du type et reprise des réglages par appareil
 const MODULE_URL = new URL(import.meta.url);
@@ -84,7 +84,9 @@ let LANG = String(document.documentElement.lang || navigator.language || "en").t
 const setLang = (h) => { const l = h?.locale?.language || h?.language; if (l) LANG = String(l).toLowerCase(); };
 const isFr = () => LANG.startsWith("fr");
 const LOC = () => (isFr() ? "fr-FR" : LANG);
-const tx = (s) => (isFr() || s == null ? s : EN[s] ?? s);
+const tx = (s) => (isFr() || s == null ? s : Object.hasOwn(EN, s) ? EN[s] : s);
+// Source d'image venue d'un état ou d'une liste : seuls http(s), blob, data:image et les chemins de HA passent.
+const safeSrc = (u) => (typeof u === "string" && /^\s*(https?:|blob:|data:image\/|\/)/i.test(u) ? u : "");
 const EN = {
   "après ": "after ",
   "jamais": "never",
@@ -556,8 +558,8 @@ function fontLoad(f) {
   if (!f[2] || document.getElementById(id)) return;
   const el = document.createElement("style");
   el.id = id;
-  el.textContent = "@font-face{font-family:'" + f[1] + "';src:url(" + new URL("font-" + f[0] + ".woff2" + Q, MODULE_URL).href +
-    ") format('woff2');font-weight:" + f[2] + ";font-display:swap}";
+  el.textContent = "@font-face{font-family:'" + f[1] + "';src:url(\"" + new URL("font-" + f[0] + ".woff2" + Q, MODULE_URL).href +
+    "\") format('woff2');font-weight:" + f[2] + ";font-display:swap}";
   document.head.appendChild(el);
 }
 function fontStack(f) {
@@ -1195,7 +1197,7 @@ class NeonMediaCard extends HTMLElement {
     this._root.innerHTML =
       '<link rel="stylesheet" href="' + new URL("neon-media-card.css" + Q, MODULE_URL).href + '">' +
       "<style>:host{display:block}ha-card{background:none;border:0;box-shadow:none;overflow:visible}</style>" +
-      '<ha-card><div class="ar" style="background-image:url(' + theme + ')">' +
+      '<ha-card><div class="ar" style="background-image:url(&quot;' + theme + '&quot;)">' +
       '<div class="keys">' + KEYS.map((k) => '<button class="key" data-k="' + k[0] + '" aria-label="' + tx(k[1]) + '"><span>' + svg(k[0]) + "</span></button>").join("") + "</div>" +
       '<div class="knob" role="slider" tabindex="0" aria-label="Volume" aria-valuemin="0" aria-valuemax="100">' +
       '<div class="cap"></div><svg viewBox="0 0 100 100"><circle class="trk" cx="50" cy="50" r="46"/><circle class="arc" cx="50" cy="50" r="46" transform="rotate(135 50 50)"/></svg></div>' +
@@ -1315,7 +1317,7 @@ class NeonMediaCard extends HTMLElement {
       const theme = new URL("facade-" + c.theme + ".webp" + Q, MODULE_URL).href, old = this._cover, img = this.$(".cover img");
       this._themeOf = c.theme;
       this._cover = new URL("cover.webp" + Q, MODULE_URL).href;
-      st.backgroundImage = "url(" + theme + ")";
+      st.backgroundImage = 'url("' + theme + '")';
       // Seule la pochette par défaut suit le thème (y compris le repli d'une pochette de titre injoignable).
       if (img.getAttribute("src") === old) { delete img.dataset.src; this._setCover(""); }
     }
@@ -2471,7 +2473,7 @@ class NeonMediaCard extends HTMLElement {
 
   // Nouvelle pochette : l'ancienne reste par-dessus le temps que la nouvelle charge, puis s'efface (fondu enchaîné).
   _setCover(src) {
-    const img = this.$(".cover img"), want = src || this._cover;
+    const img = this.$(".cover img"), want = safeSrc(src) || this._cover;
     if (img.dataset.src === want) return;
     img.dataset.src = want;
     const box = img.parentNode;
@@ -2497,7 +2499,8 @@ class NeonMediaCard extends HTMLElement {
   }
 
   _abs(u) {
-    return u.startsWith("/") && typeof this._hass?.hassUrl === "function" ? this._hass.hassUrl(u) : u;
+    if (typeof u !== "string") return "";
+    return safeSrc(u.startsWith("/") && typeof this._hass?.hassUrl === "function" ? this._hass.hassUrl(u) : u);
   }
 
   /* ── transport (navigateur ou Spotify) ── */
@@ -2846,7 +2849,7 @@ class NeonMediaCard extends HTMLElement {
     if (!outs.length) h += '<p class="spmsg">' + tx("Aucun lecteur : option outputs de la carte") + '</p>';
     for (const e of outs) {
       const s = st[e], q = s && (num(s.attributes?.supported_features, 0) & MP_ENQUEUE);
-      h += row("outrm", e, "volup", s?.attributes?.friendly_name || e, s ? (tx(ST[s.state]) || s.state) + (q ? tx(" · enchaîne seul") : tx(" · enchaîné par la carte")) : tx("introuvable"),
+      h += row("outrm", e, "volup", s?.attributes?.friendly_name || e, s ? (tx(Object.hasOwn(ST, s.state) ? ST[s.state] : null) || s.state) + (q ? tx(" · enchaîne seul") : tx(" · enchaîné par la carte")) : tx("introuvable"),
         S.out === e, !s || s.state === "unavailable");
     }
     h += '<p class="sph">Spotify Connect</p>';
@@ -3135,7 +3138,7 @@ class NeonMediaCard extends HTMLElement {
     h += (n?.children ?? []).slice(0, SP_MAX).map((c, i) => {
       const art = c.thumbnail ? img(c.thumbnail) : rows ? "" : svg(root ? "lists" : "spotify");
       return '<button class="spi" data-sp="' + i + '">' + (rows ? '<span class="no">' + (i + 1) + "</span>" : "") +
-        (art ? '<span class="art">' + art + "</span>" : "") + '<span class="nm">' + esc(root ? (isFr() && SP_LABEL[c.media_content_type]) || c.title : c.title) + "</span></button>";
+        (art ? '<span class="art">' + art + "</span>" : "") + '<span class="nm">' + esc(root ? (isFr() && Object.hasOwn(SP_LABEL, c.media_content_type) && SP_LABEL[c.media_content_type]) || c.title : c.title) + "</span></button>";
     }).join("");
     g.classList.toggle("rows", rows);
     g.innerHTML = h || '<p class="spmsg">' + (n ? tx("Rien ici") : tx("Spotify indisponible")) + "</p>";
@@ -3298,7 +3301,7 @@ class NeonMediaCard extends HTMLElement {
     const fav = (s) => ids.has(s.id) || (!!s.uuid && ids.has(RB + "/" + s.uuid)) || (!!s.url && urls.has(s.url));
     const cur = S.src === "radio" && this._rdOwn() ? S.queue[S.idx] : null;
     const L = (this._rdItems = (items || []).slice(0, SP_MAX));
-    const img = (u) => '<img loading="lazy" referrerpolicy="no-referrer" alt="" src="' + esc(u) + '">';
+    const img = (u) => '<img loading="lazy" referrerpolicy="no-referrer" alt="" src="' + esc(safeSrc(u)) + '">';
     let h = L.map((s, i) => {
       const on = !s.folder && fav(s), t = esc(tx(on ? "Retirer des favoris" : "Ajouter aux favoris"));
       return '<div class="spi' + (s.folder ? "" : (rdSame(cur, s) ? " cur" : "") + (this._rdPlayable(s) ? "" : " off")) + '" data-rd="' + i + '">' +

@@ -20,7 +20,7 @@ function text(b, enc) {
   } else if (enc === 2) s = td("utf-16be").decode(b);
   else if (enc === 3) s = td("utf-8").decode(b);
   else s = td("latin1").decode(b);
-  return s.split("\0")[0].trim();
+  return s.split("\0")[0].trim().slice(0, 300);
 }
 
 // Fin d'une chaîne terminée par un nul (deux octets alignés en UTF-16).
@@ -133,7 +133,7 @@ async function readFlac(url, head, signal) {
           q += 4 + l;
           const e = s.indexOf("="), key = s.slice(0, e).toUpperCase(), val = s.slice(e + 1).trim();
           const f = key === "TITLE" ? "title" : key === "ARTIST" ? "artist" : key === "ALBUM" ? "album" : "";
-          if (f && !out[f] && val) out[f] = val;
+          if (f && !out[f] && val) out[f] = val.slice(0, 300);
         }
       } else if (d && type === 6) {
         const pt = be32(d, 0);
