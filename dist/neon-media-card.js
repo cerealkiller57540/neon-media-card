@@ -1,7 +1,7 @@
 // neon-media-card : façade d'autoradio double DIN, écran WebGL (aurore + spectre LED) sous du verre HTML.
 // Sources : dossier de médias HA et DLNA lus par le navigateur (vrai spectre via AnalyserNode),
 // Spotify piloté par son media_player (le son sort ailleurs : spectre simulé).
-const VERSION = "0.23.5";
+const VERSION = "0.23.6";
 const TAG = "neon-media-card";
 const OLD_TAG = "autoradio-card"; // nom jusqu'à la 0.16 : alias du type et reprise des réglages par appareil
 const MODULE_URL = new URL(import.meta.url);
@@ -2549,13 +2549,13 @@ class NeonMediaCard extends HTMLElement {
     const e = this._rmE();
     if (e) {
       if (this._rm?.pend) return; // lecteur en cours d'allumage
-      const R = this._rm, tok = (this._rmTok = (this._rmTok || 0) + 1), asked = !!R?.own && Date.now() < (this._rmAsk || 0);
+      const R = this._rm, tok = (this._rmTok = (this._rmTok || 0) + 1), asked = !!R?.own;
       if (R) R.own = false;
       // Même sans avoir lancé la chaîne (page rechargée, autre appareil) : dans ses dernières secondes, un titre arrêté passerait pour fini et HA lancerait le suivant.
       if (this._hass.services?.pyscript?.neon_media_chain) await this._chainCall({ op: "stop", entity_id: e });
       this._showSource();
       const on = () => ["playing", "paused", "buffering"].includes(this._hass?.states?.[e]?.state);
-      // Titre demandé mais pas encore chargé : l'arrêt attend qu'il démarre, le lecteur l'ignorerait avant.
+      // Titre demandé mais pas encore chargé, même depuis longtemps (enceinte lente) : l'arrêt attend qu'il démarre, le lecteur l'ignorerait avant.
       if (asked) for (let i = 0; i < 40 && !on(); i++) { await sleep(250); if (tok !== this._rmTok) return; }
       if (tok === this._rmTok && this._rmE() === e && on()) this._rmCall(this._rmHas(MP_STOP) ? "media_stop" : "media_pause");
       return;
@@ -2849,7 +2849,7 @@ class NeonMediaCard extends HTMLElement {
             if (S.queue[j]?.id !== ch.track) j = S.queue.findIndex((t) => t.id === ch.track);
             if (j >= 0 && S.queue[j]) { S.idx = j; this._showTrack(); }
           }
-        } else if (!busy) R.own = false;
+        } else if (!busy || ch?.session > R.chain.sid) R.own = false; // sessions croissantes : une plus récente vient d'un autre appareil, sans attendre la fin du délai
       } else if (!busy) {
         if (st.state === "playing" && !R.cid) R.cid = a.media_content_id || "-";
         else if (R.cid && a.media_content_id && a.media_content_id !== R.cid) R.own = false;
