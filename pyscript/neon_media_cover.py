@@ -28,6 +28,7 @@ _gap = {"last": 0}
 def _lookup(artist, album, title, gap):
     import json
     import os
+    import threading
     import time
     import urllib.parse
     import urllib.request
@@ -84,8 +85,14 @@ def _lookup(artist, album, title, gap):
         if url:
             break
 
+    # relu juste avant l'écriture, nom temporaire propre au thread : plusieurs lecteurs cherchent en même temps
+    try:
+        with open(COVERS, encoding="utf-8") as f:
+            cache = json.load(f)
+    except Exception:
+        pass
     cache[key] = {"url": url, "t": int(time.time())}
-    tmp = COVERS + ".tmp"
+    tmp = f"{COVERS}.{threading.get_ident()}.tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(cache, f, ensure_ascii=False)
     os.replace(tmp, COVERS)

@@ -1,7 +1,7 @@
 // neon-media-card : façade d'autoradio double DIN, écran WebGL (aurore + spectre LED) sous du verre HTML.
 // Sources : dossier de médias HA et DLNA lus par le navigateur (vrai spectre via AnalyserNode),
 // Spotify piloté par son media_player (le son sort ailleurs : spectre simulé).
-const VERSION = "0.22.4";
+const VERSION = "0.23.5";
 const TAG = "neon-media-card";
 const OLD_TAG = "autoradio-card"; // nom jusqu'à la 0.16 : alias du type et reprise des réglages par appareil
 const MODULE_URL = new URL(import.meta.url);
@@ -63,6 +63,7 @@ const I = {
   next: '<path d="M18 5v14" stroke-width="2.4"/><path d="M5 5l10 7-10 7z" fill="currentColor" stroke="none"/>',
   play: '<path d="M7.5 4.5v15l12.5-7.5z"/>',
   pause: '<rect x="6" y="4.5" width="4" height="15" rx="1"/><rect x="14" y="4.5" width="4" height="15" rx="1"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="1.6" fill="currentColor" stroke="none"/>',
   shuffle: '<path d="M3 7h3.5c4 0 6 10 10 10H21M3 17h3.5c1.7 0 3-1.8 4-4M14 7.5c.8-.3 1.6-.5 2.5-.5H21M18 4l3 3-3 3M18 14l3 3-3 3"/>',
   repeat: '<path d="M4 11V9a3 3 0 0 1 3-3h12M17 3l3 3-3 3M20 13v2a3 3 0 0 1-3 3H5M7 21l-3-3 3-3"/>',
   repeat1: '<path d="M4 11V9a3 3 0 0 1 3-3h12M17 3l3 3-3 3M20 13v2a3 3 0 0 1-3 3H5M7 21l-3-3 3-3M10.5 10.6l1.7-1.1v5.6"/>',
@@ -129,6 +130,7 @@ const EN = {
   "Lecture": "Play",
   "Suivant": "Next",
   "Répéter": "Repeat",
+  "Arrêt": "Stop",
   "Répéter tout": "Repeat all",
   "Répéter le titre": "Repeat one",
   "Appui long : relire la bibliothèque": "Long press: rescan the library",
@@ -366,6 +368,8 @@ const XQ = 0.8; // durée du fondu sur précédent/suivant (s)
 const OUT_DFLT = [];
 // Titres confiés d'avance à un lecteur qui a sa propre file (Sonos) : il enchaîne même carte fermée.
 const RM_WIN = 30;
+const CHAIN_MAX = 200; // titres confiés d'un coup à pyscript.neon_media_chain : une page cachée ne peut plus compléter la liste
+const CHAIN_SENSOR = "sensor.neon_media_chain";
 const RM_ASK_MS = 6000; // après un ordre de la carte, les états transitoires du lecteur ne comptent pas
 // Titres suivants signés d'avance pour le son du navigateur (≈ 2 h) : HA coupe la connexion d'une page
 // cachée depuis 5 min, et sans connexion plus aucune URL ne peut être signée.
@@ -1215,6 +1219,7 @@ class NeonMediaCard extends HTMLElement {
       '<button class="tb big" data-t="play" aria-label="' + tx("Lecture") + '"><span class="pp">' + svg("play") + "</span></button>" +
       '<button class="tb" data-t="next" aria-label="' + tx("Suivant") + '"><span>' + svg("next") + "</span></button>" +
       '<button class="tb mini" data-t="repeat" aria-label="' + tx("Répéter") + '"><span>' + svg("repeat") + "</span></button>" +
+      '<button class="tb mini" data-t="stop" aria-label="' + tx("Arrêt") + '"><span>' + svg("stop") + "</span></button>" +
       "</div></div></section>" +
       '<div class="spec"></div>' +
       '<nav class="tiles">' + TILES.map((t) =>
@@ -1429,6 +1434,7 @@ class NeonMediaCard extends HTMLElement {
       else if (t === "next") this._step(1);
       else if (t === "shuffle") this._toggleShuffle();
       else if (t === "repeat") this._toggleRepeat();
+      else if (t === "stop") this._stop();
     } else if (bar) {
       const r = bar.getBoundingClientRect();
       this._seek(clamp((e.clientX - r.left) / r.width, 0, 1));
@@ -2535,6 +2541,34 @@ class NeonMediaCard extends HTMLElement {
     }
   }
 
+  // Arrêt pour de bon, pas une pause : un lecteur de la maison reçoit media_stop et HA cesse d'enchaîner ;
+  // le navigateur revient au début du titre. Lecture repart ensuite du début du titre en cours.
+  async _stop() {
+    const S = this.S;
+    if (S.src === "spotify") { if (this._spState()?.state === "playing") this._call("media_pause"); return; }
+    const e = this._rmE();
+    if (e) {
+      if (this._rm?.pend) return; // lecteur en cours d'allumage
+      const R = this._rm, tok = (this._rmTok = (this._rmTok || 0) + 1), asked = !!R?.own && Date.now() < (this._rmAsk || 0);
+      if (R) R.own = false;
+      // Même sans avoir lancé la chaîne (page rechargée, autre appareil) : dans ses dernières secondes, un titre arrêté passerait pour fini et HA lancerait le suivant.
+      if (this._hass.services?.pyscript?.neon_media_chain) await this._chainCall({ op: "stop", entity_id: e });
+      this._showSource();
+      const on = () => ["playing", "paused", "buffering"].includes(this._hass?.states?.[e]?.state);
+      // Titre demandé mais pas encore chargé : l'arrêt attend qu'il démarre, le lecteur l'ignorerait avant.
+      if (asked) for (let i = 0; i < 40 && !on(); i++) { await sleep(250); if (tok !== this._rmTok) return; }
+      if (tok === this._rmTok && this._rmE() === e && on()) this._rmCall(this._rmHas(MP_STOP) ? "media_stop" : "media_pause");
+      return;
+    }
+    if (this._rdLive()) { this._rdStop(); return; }
+    const a = this._audio;
+    if (!a) return;
+    this._xfStop(a);
+    a.pause();
+    try { a.currentTime = 0; } catch (err) { /* flux sans position */ }
+    this._showSource();
+  }
+
   _step(d, auto = false) {
     const S = this.S;
     if (S.src === "spotify") { this._call(d < 0 ? "media_previous_track" : "media_next_track"); this._spKick(); return; }
@@ -2565,7 +2599,7 @@ class NeonMediaCard extends HTMLElement {
   _toggleShuffle() {
     const S = this.S;
     if (S.src === "spotify") this._call("shuffle_set", { shuffle: !this._spState()?.attributes?.shuffle });
-    else { S.shuffle = !S.shuffle; this._playSave(); this._showSource(); }
+    else { S.shuffle = !S.shuffle; this._playSave(); this._showSource(); this._chainSync(); }
   }
 
   // Coupé → tout → un seul titre → coupé (même ordre que Spotify).
@@ -2582,6 +2616,7 @@ class NeonMediaCard extends HTMLElement {
     if (this._rmE() && this._rmOwn() && this._rmHas(MP_REPEAT)) this._rmCall("repeat_set", { repeat: S.repeat === "one" ? "one" : "off" });
     // En sortant de « un seul titre », la file du lecteur ne contient que le titre en cours : on la recomplète.
     if (this._rmE() && this._rmOwn() && this._rm?.win) this._rmFill(this._rmTok);
+    this._chainSync();
     this._showSource();
   }
 
@@ -2621,6 +2656,40 @@ class NeonMediaCard extends HTMLElement {
       (err) => { this._toast(this._outName() + " : " + (err.message || err)); return false; });
   }
 
+  /* Lecteur sans file d'attente (Cast) : si pyscript.neon_media_chain existe, HA enchaîne les titres lui-même.
+   * La carte ne lance alors plus le suivant : une page cachée depuis 5 min perd sa connexion et ne verrait pas la fin du titre.
+   * Un seul pilote, sinon deux play_media partiraient à chaque fin de titre. */
+  _chainOk() {
+    return !!this._hass?.services?.pyscript?.neon_media_chain && !this._rmHas(MP_ENQUEUE | MP_NEXT);
+  }
+
+  _chainCall(data) {
+    return this._hass.callWS({ type: "call_service", domain: "pyscript", service: "neon_media_chain", service_data: data, return_response: true })
+      .then((r) => r?.response || {}, (err) => { this._toast(this._outName() + " : " + (err.message || err)); return {}; });
+  }
+
+  _chainArgs() {
+    const S = this.S, order = [S.idx];
+    // Une station n'a pas de fin : la suite confiée à HA s'arrête avant la première.
+    for (const j of this._rmAhead(S.idx, CHAIN_MAX - 1)) { if (S.queue[j].live) break; order.push(j); }
+    return [order, { tracks: order.map((j) => S.queue[j].id), pos: 0, repeat: S.repeat === "one" ? "one" : S.repeat ? "all" : "off" }];
+  }
+
+  // Aléatoire, répétition ou ordre changés pendant la lecture : HA reçoit la nouvelle suite sans relancer le titre en cours.
+  _chainSync() {
+    const R = this._rm;
+    if (!R?.chain || !this._rmOwn() || !this.S.queue[this.S.idx]) return;
+    const [order, args] = this._chainArgs();
+    this._chainCall({ op: "update", entity_id: R.e, session: R.chain.sid, ...args }).then((r) => {
+      if (this._rm === R && r.ok) R.chain.order = order;
+    });
+  }
+
+  _chainStop() {
+    const R = this._rm;
+    if (R?.chain && R.own) this._chainCall({ op: "stop", entity_id: R.e }); // main perdue : la chaîne en cours est celle d'un autre appareil
+  }
+
   _rmPos() {
     const st = this._rmSt(), a = st?.attributes || {};
     let pos = num(a.media_position, 0);
@@ -2651,14 +2720,25 @@ class NeonMediaCard extends HTMLElement {
     if (this._rmSt().state === "off" && this._rmHas(MP_ON)) {
       // Un récepteur Cast en veille met parfois plus de 10 s à lancer son appli : HA lève alors un délai dépassé
       // alors que l'appareil finit par s'allumer. Seul l'état fait foi, attendu jusqu'à 25 s.
-      await this._hass.callService("media_player", "turn_on", { entity_id: e }).catch(() => {});
+      // Par le WebSocket et non hass.callService : celui-ci affiche le délai dépassé en bandeau d'erreur, alors qu'il est attendu ici.
+      await this._hass.callWS({ type: "call_service", domain: "media_player", service: "turn_on", target: { entity_id: e } }).catch(() => {});
       for (let i = 0; i < 100 && this._rmSt()?.state === "off"; i++) await sleep(250);
       if (tok !== this._rmTok) return;
       if (this._rmSt()?.state === "off") { this._rm.own = this._rm.pend = false; this._toast(this._outName() + tx(" ne s'allume pas")); return; }
     }
     this._rm.pend = false;
     // Station : un seul flux, sans file ; un id Radio Browser laisse HA donner au lecteur l'URL qu'il sait jouer.
-    if (tr.live) { if (!(await this._rmCall("play_media", { media_content_id: this._rdRemoteId(tr), media_content_type: "music" }))) this._rm.own = false; return; }
+    if (tr.live) { if (this._hass?.services?.pyscript?.neon_media_chain) await this._chainCall({ op: "stop", entity_id: e }); if (tok !== this._rmTok) return; if (!(await this._rmCall("play_media", { media_content_id: this._rdRemoteId(tr), media_content_type: "music" }))) this._rm.own = false; return; }
+    if (this._chainOk()) {
+      const [order, args] = this._chainArgs();
+      this._rmAsk = Date.now() + RM_ASK_MS;
+      const r = await this._chainCall({ op: "start", entity_id: e, ...args });
+      if (tok !== this._rmTok) return;
+      if (!r.ok) { this._rm.own = false; return; }
+      this._rm.chain = { sid: r.session, order };
+      this._rmAsk = Date.now() + RM_ASK_MS;
+      return;
+    }
     const play = (t, enqueue) => this._rmCall("play_media", { media_content_id: t.id, media_content_type: "music", ...(enqueue ? { enqueue } : {}) });
     if (!this._rmHas(MP_ENQUEUE | MP_NEXT)) { if (!(await play(tr))) this._rm.own = false; return; }
     // File du lecteur : son aléatoire coupé, l'ordre est celui de la carte ; sa répétition aussi, sauf « un seul titre » qu'il boucle lui-même.
@@ -2743,7 +2823,9 @@ class NeonMediaCard extends HTMLElement {
     const e = this._rmE();
     if (!e) return;
     const S = this.S, st = this._hass.states[e], a = st.attributes || {}, R = this._rm;
-    const key = [e, st.state, a.media_content_id, a.queue_position, a.queue_size, a.volume_level, a.media_position_updated_at].join("|");
+    // Avec HA qui enchaîne, son capteur annonce le titre suivant ou la fin de la liste sans que le lecteur bouge encore.
+    const key = [e, st.state, a.media_content_id, a.queue_position, a.queue_size, a.volume_level, a.media_position_updated_at,
+      R?.chain ? this._hass.states[CHAIN_SENSOR]?.last_updated : ""].join("|");
     if (key === this._rmKey) return;
     this._rmKey = key;
     if (Number.isFinite(a.volume_level) && Date.now() > (this._volLock || 0)) this._setVol(a.volume_level * 100, false);
@@ -2757,6 +2839,17 @@ class NeonMediaCard extends HTMLElement {
         if (!busy && a.queue_size !== undefined && a.queue_size !== R.win.length) R.own = false;
         else if (p && R.win[p - 1] !== undefined && R.win[p - 1] !== S.idx) { S.idx = R.win[p - 1]; this._showTrack(); }
         if (R.own && !busy && st.state === "playing" && p && R.win.length - p < RM_WIN / 3) this._rmFill(this._rmTok);
+      } else if (R.chain) {
+        // HA enchaîne : la carte affiche le titre qu'il annonce ; chaîne finie ou reprise par un autre appareil = main perdue.
+        const ch = this._hass.states[CHAIN_SENSOR]?.attributes?.chains?.[e];
+        if (ch && ch.session === R.chain.sid) {
+          // Par l'id que HA joue : après un update, le capteur peut arriver avant la réponse qui remplace R.chain.order.
+          if (S.queue[S.idx]?.id !== ch.track) {
+            let j = R.chain.order[ch.pos];
+            if (S.queue[j]?.id !== ch.track) j = S.queue.findIndex((t) => t.id === ch.track);
+            if (j >= 0 && S.queue[j]) { S.idx = j; this._showTrack(); }
+          }
+        } else if (!busy) R.own = false;
       } else if (!busy) {
         if (st.state === "playing" && !R.cid) R.cid = a.media_content_id || "-";
         else if (R.cid && a.media_content_id && a.media_content_id !== R.cid) R.own = false;
@@ -2878,6 +2971,7 @@ class NeonMediaCard extends HTMLElement {
       if (from && this._rmPlaying()) this._rmHalt();
       try { if (o) localStorage.setItem(TAG + ".sink", o); else localStorage.removeItem(TAG + ".sink"); } catch (e) { /* stockage bloqué */ }
       S.out = "";
+      this._chainStop();
       this._rm = null;
       for (const x of [this._auWA, this._auWA2, this._auDirect]) if (x) x.volume = S.vol / 100;
       this._applySink();
@@ -2886,6 +2980,7 @@ class NeonMediaCard extends HTMLElement {
       if (from && this._rmPlaying()) this._rmHalt();
       if (this._rdLive()) this._rdStop(); else this._audio?.pause();
       S.out = o;
+      this._chainStop();
       this._rm = null;
       this._rmKey = null;
       // On lit le volume de l'ampli, on ne lui impose pas celui de la carte.
@@ -3872,6 +3967,7 @@ class NeonMediaCard extends HTMLElement {
     else if (S.queueOf === base) S.queueOf = base + ":q";
     if (S.shuffle) { S.shuffle = false; this._playSave(); this._toast(tx("Lecture aléatoire coupée : la file suit l'ordre choisi")); }
     this._showSource();
+    this._chainSync();
     this._plRender(true);
   }
 
@@ -4157,6 +4253,10 @@ class NeonMediaCard extends HTMLElement {
     if (REDUCED || this._onV == null) this._onV = onT;
     // Arrivée exacte sur la cible : sans le cas d'égalité, 1 retombait sous 1 une image sur deux (voile blanc qui scintille).
     else if (onT !== this._onV) this._onV = onT > this._onV ? Math.min(1, this._onV + dt / 0.6) : Math.max(0, this._onV - dt / 0.6);
+    // Son joué par un lecteur de la maison (Onkyo, Sonos) : aucun signal à analyser, le spectre simulé s'efface en 0,4 s.
+    const spT = this._rmE() ? 0 : 1;
+    if (REDUCED || this._spiV == null) this._spiV = spT;
+    else if (spT !== this._spiV) this._spiV = spT > this._spiV ? Math.min(1, this._spiV + dt / 0.4) : Math.max(0, this._spiV - dt / 0.4);
     const eqp = S.page === "eq";
     const sr = this._scr.getBoundingClientRect(), pr = (eqp ? this._espec : this._spec).getBoundingClientRect();
     if (!sr.width) return;
@@ -4168,7 +4268,7 @@ class NeonMediaCard extends HTMLElement {
     gl.uniform1f(U.GLW, c.glow);
     gl.uniform1f(U.ON, this._onV);
     // Page égaliseur : 20 segments, sans reflet sous la base, intensité réglable (banc 2026-11-17).
-    gl.uniform1f(U.SPI, eqp ? c.eq_spec : 1);
+    gl.uniform1f(U.SPI, (eqp ? c.eq_spec : 1) * this._spiV);
     gl.uniform1f(U.BASE, eqp ? 0 : 0.3);
     gl.uniform1f(U.NSEG, eqp ? 20 : 14);
     const [A, A2] = this._pal ? accCols(...this._pal) : accCols(c.hue, c.hue2, c.vivid);
@@ -4229,12 +4329,13 @@ class NeonMediaCardEditor extends HTMLElement {
     return [
       { name: "entity", selector: { entity: { domain: "media_player" } } },
       { name: "source", selector: { text: {} } },
-      { name: "album_entity", selector: { entity: { domain: "sensor" } } },
       { name: "outputs", selector: { entity: { domain: "media_player", multiple: true } } },
-      { name: "media_folder", selector: { text: {} } },
-      { name: "dlna_folder", selector: { text: {} } },
-      { name: "index_url", selector: { text: {} } },
       { name: "theme", selector: { select: { options: THEMES.map((v) => ({ value: v, label: v[0].toUpperCase() + v.slice(1) })) } } },
+      { type: "expandable", name: "lib", flatten: true, title: tx("Bibliothèque"), schema: [
+        { name: "album_entity", selector: { entity: { domain: "sensor" } } },
+        { name: "media_folder", selector: { text: {} } },
+        { name: "dlna_folder", selector: { text: {} } },
+        { name: "index_url", selector: { text: {} } }] },
       { type: "expandable", name: "look", flatten: true, title: tx("Aspect"), schema: [
         { name: "font", selector: { select: { mode: "dropdown", options: FONTS.map((f) => ({ value: f[0], label: tx(f[1]) })) } } },
         { name: "palette_ha", selector: { boolean: {} } },
@@ -4253,8 +4354,10 @@ class NeonMediaCardEditor extends HTMLElement {
       this._form = document.createElement("ha-form");
       this._form.computeLabel = (s) => tx(LABELS[s.name] ?? s.name);
       this._form.addEventListener("value-changed", (e) => {
+        // ha-form renvoie aussi les défauts affichés : seules les valeurs choisies vont dans la config
         const next = { ...e.detail.value };
-        for (const k of Object.keys(next)) if (next[k] === "" || next[k] === undefined || (Array.isArray(next[k]) && !next[k].length)) delete next[k];
+        for (const k of Object.keys(next)) if (next[k] === "" || next[k] === undefined || (Array.isArray(next[k]) && !next[k].length)
+          || (!Object.hasOwn(this._config, k) && next[k] === this._defaults[k])) delete next[k];
         this._config = next;
         this.dispatchEvent(new CustomEvent("config-changed", { detail: { config: next }, bubbles: true, composed: true }));
       });
@@ -4262,8 +4365,9 @@ class NeonMediaCardEditor extends HTMLElement {
     }
     this._form.hass = this._hass;
     this._form.schema = this._schema();
-    this._form.data = { theme: "graphite", font: "system", ...LOOK, hue2: (num(this._config.hue, LOOK.hue) + 55) % 360, ...EQ_LOOK, crossfade: XFADE, tiles_hide: TILES_HIDE, sleep_after: SLEEP_AFTER,
-      visu_open: "screen", ...Object.fromEntries(VISU_ED.map((k) => ["visu_" + k, VISU[k]])), ...this._config };
+    this._defaults = { theme: "graphite", font: "system", ...LOOK, hue2: (num(this._config.hue, LOOK.hue) + 55) % 360, ...EQ_LOOK, crossfade: XFADE, tiles_hide: TILES_HIDE, sleep_after: SLEEP_AFTER,
+      visu_open: "screen", ...Object.fromEntries(VISU_ED.map((k) => ["visu_" + k, VISU[k]])) };
+    this._form.data = { ...this._defaults, ...this._config };
   }
 }
 
