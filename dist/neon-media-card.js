@@ -1,7 +1,7 @@
 // neon-media-card : façade d'autoradio double DIN, écran WebGL (aurore + spectre LED) sous du verre HTML.
 // Sources : dossier de médias HA et DLNA lus par le navigateur (vrai spectre via AnalyserNode),
 // Spotify piloté par son media_player (le son sort ailleurs : spectre simulé).
-const VERSION = "0.23.6";
+const VERSION = "0.23.7";
 const TAG = "neon-media-card";
 const OLD_TAG = "autoradio-card"; // nom jusqu'à la 0.16 : alias du type et reprise des réglages par appareil
 const MODULE_URL = new URL(import.meta.url);
@@ -118,6 +118,7 @@ const EN = {
   "Flou du verre": "Glass blur",
   "Aurore": "Aurora",
   "Fond pochette": "Cover backdrop",
+  "Fond pochette (0 = coupé)": "Cover backdrop (0 = off)",
   "Fond de la zone en lecture : la pochette, floutée": "Now-playing backdrop: the blurred cover",
   "Taille du texte": "Text size",
   "Replier les tuiles": "Collapse tiles",
