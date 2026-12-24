@@ -10,7 +10,8 @@ Il régénère aussi la liste des préréglages d'égaliseur (eq/index.json) : H
 Format (v1) : {"v":1, "root": id media-source de ROOT_DIR, "generated": ISO, "count": n,
   "dirs": [chemins relatifs à ROOT_DIR, "" = racine], "t": [[i_dir, nom_fichier], …],
   "lists": [[i_dir, nom.m3u], …], "img": {"i_dir": nom de l'image du dossier}}
-"img" est facultatif (ajouté après coup, toujours v1) : pochette de repli quand le MP3 n'en a pas.
+"img" est facultatif (ajouté après coup, toujours v1) : pochette de repli quand le MP3 n'en a pas ;
+absent pour un dossier fourre-tout.
 Identifiant d'un titre = root + "/" + dirs[i] + "/" + nom (sans segment vide) : c'est
 l'identifiant que media_source/browse_media donnerait, la carte le signe à la lecture.
 Pas de tags ID3 ici : lire 20 000 fichiers sur un partage réseau chaque nuit coûterait cher.
@@ -32,6 +33,12 @@ LIST_EXT = {".m3u", ".m3u8"}
 # Image de dossier, par ordre de préférence (Windows Media Player écrit AlbumArt_{GUID}_Large/Small.jpg).
 COVER_RE = [re.compile(p, re.I) for p in (r"^cover\.(jpe?g|png|webp)$", r"^folder\.(jpe?g|png|webp)$",
             r"^front\.(jpe?g|png|webp)$", r"^albumart_.*_large\.jpe?g$", r"^albumartsmall\.jpe?g$", r"^albumart.*\.jpe?g$")]
+# Dossier fourre-tout (genre, artiste) : son image est celle d'un seul des albums, elle serait fausse pour les autres titres.
+# Reconnu à ses sous-dossiers de musique, hors disques d'un même album, ou au nombre d'albums que Windows Media Player
+# y a vus (un GUID par album ; de vrais albums en ont jusqu'à 5).
+DISC_DIR = re.compile(r"^(bonus[\s_.-]*)?(cd|dvd|dis[ck]|disque)[\s_.-]*\w{0,2}$", re.I)
+WMP_GUID = re.compile(r"^albumart_(\{[^}]+\})_", re.I)
+MIXED_GUIDS = 6
 # Mêmes exclusions que media-source.js : dossiers système Windows/Synology et dossiers cachés.
 JUNK_DIR = re.compile(r"^(\$RECYCLE\.BIN|System Volume Information|@eaDir|#recycle|#snapshot|\..*)$", re.I)
 
@@ -76,7 +83,8 @@ def _build_index():
             dirs.append(rel)
             for is_list, name in sorted(files, key=lambda f: f[1].lower()):
                 (lists if is_list else tracks).append([di, name])
-            for rx in COVER_RE:
+            guids = {m.group(1).lower() for m in [WMP_GUID.match(p) for p in pics] if m}
+            for rx in COVER_RE if len(guids) < MIXED_GUIDS else ():
                 hit = sorted([p for p in pics if rx.match(p)], key=str.lower)
                 if hit:
                     imgs[str(di)] = hit[0]
@@ -84,6 +92,13 @@ def _build_index():
         # Pile : sous-dossiers empilés à l'envers pour sortir en ordre alphabétique (album par album).
         for name in sorted(subs, key=str.lower, reverse=True):
             stack.append(rel + "/" + name if rel else name)
+    mixed = set()
+    for d in dirs:
+        while "/" in d:
+            d, name = d.rsplit("/", 1)
+            if not DISC_DIR.match(name):
+                mixed.add(d)
+    imgs = {k: v for k, v in imgs.items() if dirs[int(k)] not in mixed}
     doc = {
         "v": 1,
         "root": ROOT_ID,
