@@ -21,8 +21,22 @@ const isAudio = (c) =>
 const JUNK_DIR = /^(\$RECYCLE\.BIN|System Volume Information|@eaDir|#recycle|#snapshot|\..*)$/i;
 const isFolder = (c) => c.can_expand && !JUNK_DIR.test(c.title || "");
 
+// resolve_media lit un « # » du chemin comme une ancre : il signe et rend une adresse
+// coupée à cet endroit (404). On fait donc signer le chemin complet encodé, et on garde
+// notre chemin : celui que rend auth/sign_path est décodé, le « # » y redevient une ancre.
+const LOCAL_PREFIX = "media-source://media_source/";
+const signedHashPath = async (hass, id) => {
+  const path = "/media/" + id.slice(LOCAL_PREFIX.length).split("/").map(encodeURIComponent).join("/");
+  const r = await hass.callWS({ type: "auth/sign_path", path, expires: 86400 });
+  const sig = /[?&]authSig=([^&#]+)/.exec(r.path || "");
+  if (!sig) throw new Error("auth/sign_path: no signature");
+  return path + "?authSig=" + sig[1];
+};
+
 const signedUrl = async (hass, id) => {
-  const r = await hass.callWS({ type: "media_source/resolve_media", media_content_id: id });
+  const r = id.startsWith(LOCAL_PREFIX) && id.includes("#")
+    ? { url: await signedHashPath(hass, id) }
+    : await hass.callWS({ type: "media_source/resolve_media", media_content_id: id });
   return new URL(typeof hass.hassUrl === "function" ? hass.hassUrl(r.url) : r.url, location.href).href;
 };
 
