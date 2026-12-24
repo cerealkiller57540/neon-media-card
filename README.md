@@ -29,6 +29,10 @@ The card plays your files **in the browser itself**, through Web Audio: the equa
   <img src="https://raw.githubusercontent.com/cerealkiller57540/neon-media-card/main/images/visualizer.webp" alt="The visualizer inside the card screen: a neon corridor whose buildings are the spectrum bands, with the cover glowing in the middle" width="720">
   <br><em>Tap the cover: the visualizer opens inside the screen, and the ⛶ button takes it full screen.</em>
 </p>
+<p>
+  <img src="https://raw.githubusercontent.com/cerealkiller57540/neon-media-card/main/images/headlines.png" alt="Sleeping screen showing a NASA headline over the dimmed photo of the Curiosity rover" width="720">
+  <br><em>Screen asleep: the headlines of your RSS feed take turns, each with its photo. Here, the NASA feed.</em>
+</p>
 
 *The screenshots show the French interface. The card follows your Home Assistant language: French or English.*
 
