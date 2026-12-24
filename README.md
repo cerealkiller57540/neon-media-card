@@ -46,6 +46,7 @@ The card plays your files **in the browser itself**, through Web Audio: the equa
 - **Four faceplates** (graphite, anthracite, silver, black), ten colour palettes or your Home Assistant theme colours, two blended hues, glow, glass and text size.
 - **Living screen**: the aurora follows the bass of the music played in the browser, the screen collapses like a CRT tube on power off, the volume knob turns with its ring, covers cross-fade, and a live radio stream gets a sweeping progress bar. Everything calms down with the system's reduced-motion setting.
 - **Visualizer**: a tap on the cover opens a neon corridor inside the screen. Its buildings are the spectrum bands (bass in front, treble at the far end), streams of particles on the ground speed up on the bass, and the cover glows in the middle with the track title. The ⛶ button takes it full screen; a tap or Escape closes it. It needs WebGL2 (without it, the cover is simply enlarged). The real spectrum drives it for music played in the browser; Spotify and speakers get a calm drift, never a fake beat.
+- **Headlines on the sleeping screen**: give the card an RSS feed and the latest titles take turns with their photos in place of the dim clock. Click one to read the article.
 - **Per-device settings**: the Settings page stores its choices in the browser, so the wall tablet and the phone can each have their own look over the same card.
 - **Hardware media keys** and the lock-screen controls (Media Session).
 - **Visual editor**, with no YAML needed. English and French.
@@ -106,6 +107,14 @@ The card is wide by design (a car stereo is about 2:1). It fits best in a full-w
 | `tiles_hide` | number | `15` | Fold the tiles after this many seconds without a gesture (`0` = never) |
 | `crossfade` | number | `4` | Crossfade between tracks, in seconds (`0` = cut) |
 | `sleep_after` | number | `5` | Minutes without playback or gesture before the screen falls asleep: the visuals stop and a dim clock stays (`0` = never). Any touch, key or wheel wakes it, and starting playback wakes it too |
+| `news_url` | string | | Address of an RSS or Atom feed. While the screen is asleep, its headlines replace the clock, with the article photo behind them. Needs `neon_media_news.py` (see below); without it, or if the feed cannot be read, the clock stays. Clicking a headline opens the article; a click anywhere else, or a key, wakes the screen, and a passing mouse does not |
+| `news_photo` | number | `45` | Photo brightness, in % (0 to 100) |
+| `news_veil` | number | `80` | Dark veil under the text, in % (0 to 100) |
+| `news_blur` | number | `0` | Photo blur (0 to 3) |
+| `news_size` | number | `3.2` | Headline size (2 to 7) |
+| `news_text` | number | `85` | Text brightness, in % (20 to 100) |
+| `news_every` | number | `25` | Seconds per headline (5 to 120) |
+| `news_fade` | number | `1.2` | Fade between two headlines, in seconds (0 to 4) |
 | `visu_open` | string | `screen` | What a tap on the cover opens: `screen` (the visualizer inside the card, ⛶ for full screen) or `full` (straight to full screen) |
 | `visu_cover` | number | `0.32` | Visualizer: cover size, as a fraction of the screen height (0.12–0.7) |
 | `visu_gain` | number | `0.5` | Visualizer: spectrum sensitivity (0.3–3) |
@@ -113,17 +122,18 @@ The card is wide by design (a car stereo is about 2:1). It fits best in a full-w
 | `visu_scale` | number | `0.7` | Visualizer: render resolution, as a fraction of the screen's (0.35–1). Lower it if a tablet runs warm |
 | `eq_curve_glow`, `eq_fill`, `eq_spec`, `eq_thumb`, `eq_q` | number | `1.0`, `0.18`, `0.55`, `1.0`, `1.4` | Equalizer look: curve glow, fill under the curve, spectrum behind the curve, handle size, band width (Q) |
 
-Everything on the **Settings** page of the card (faceplate, font, palette, hues, glow, glass, text size, cover backdrop, tile folding, screen sleep, crossfade) can also be changed there, on each device. Those choices win over the card configuration on that device; each one has a reset button.
+Everything on the **Settings** page of the card (faceplate, font, palette, hues, glow, glass, text size, cover backdrop, tile folding, screen sleep, RSS feed, crossfade) can also be changed there, on each device. Those choices win over the card configuration on that device; each one has a reset button.
 
 ## 🧩 Optional server-side helpers (pyscript)
 
-The card works on its own. Three [pyscript](https://github.com/custom-components/pyscript) services, in the [`pyscript/`](pyscript/) folder, add what a browser cannot do alone. Copy the ones you want to `config/pyscript/`; the card detects each service and simply skips it when it is missing.
+The card works on its own. Four [pyscript](https://github.com/custom-components/pyscript) services, in the [`pyscript/`](pyscript/) folder, add what a browser cannot do alone. Copy the ones you want to `config/pyscript/`; the card detects each service and simply skips it when it is missing.
 
 | Script | Service | What it adds |
 |---|---|---|
 | `neon_media_index.py` | `pyscript.neon_media_index` | Walks `/media` on the server every night (and at start-up) and writes `www/neon-media-card/index.json`, gzipped. Without it, the browser can only list one folder at a time, which caps the MP3 source at about 80 folders and 1,000 tracks. It also writes the list of `.feq` presets in `www/neon-media-card/eq/`. |
 | `neon_media_playlists.py` | `pyscript.neon_media_playlists` | Stores the playlists and the radio favourites in `config/neon_media_playlists.json`, shared by every device. A device writing over a list changed elsewhere gets the newer version instead of overwriting it. Without it, there are no saved playlists, only the play queue, and each browser keeps its own radio favourites. |
 | `neon_media_cover.py` | `pyscript.neon_media_cover` | Last-resort cover art from Discogs, for tracks with no embedded or folder image. It needs the [Discogs integration](https://www.home-assistant.io/integrations/discogs/) and uses its token, server-side only; without it, the script does nothing and the card keeps its default cover. Results are cached in `config/neon_media_covers.json`. |
+| `neon_media_news.py` | `pyscript.neon_media_news` | Reads the RSS or Atom feed set in `news_url`, which a browser is not allowed to fetch from another site, and returns its 10 latest articles. Each feed is read at most once every 15 minutes. The photos are loaded by the browser, straight from the news site. |
 
 ## ❓ FAQ
 

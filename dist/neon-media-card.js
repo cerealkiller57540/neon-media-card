@@ -1,7 +1,7 @@
 // neon-media-card : façade d'autoradio double DIN, écran WebGL (aurore + spectre LED) sous du verre HTML.
 // Sources : dossier de médias HA et DLNA lus par le navigateur (vrai spectre via AnalyserNode),
 // Spotify piloté par son media_player (le son sort ailleurs : spectre simulé).
-const VERSION = "0.23.11";
+const VERSION = "0.24.0";
 const TAG = "neon-media-card";
 const OLD_TAG = "autoradio-card"; // nom jusqu'à la 0.16 : alias du type et reprise des réglages par appareil
 const MODULE_URL = new URL(import.meta.url);
@@ -148,6 +148,7 @@ const EN = {
   "En lecture · ": "Playing · ",
   "Lecture du dossier…": "Reading folder…",
   " titres": " tracks",
+  " actus": " headlines", " actu": " headline",
   "Dossier": "Folder",
   "Non réglé": "Not set",
   "Entité introuvable": "Entity not found",
@@ -327,6 +328,17 @@ const EN = {
   "Fondu entre titres (s, 0 = coupé)": "Crossfade (s, 0 = off)",
   "Replier les tuiles après (s sans geste, 0 = jamais)": "Collapse tiles after (s without touch, 0 = never)",
   "Éteindre l'écran après (min sans lecture ni geste, 0 = jamais)": "Turn the screen off after (min without playback or touch, 0 = never)",
+  "Titres en veille (flux RSS)": "Headlines while asleep (RSS feed)",
+  "Flux RSS (URL, vide = l'heure seule)": "RSS feed (URL, empty = clock only)",
+  "Voile sous le titre (%)": "Shade behind the headline (%)",
+  "Flou de la photo": "Photo blur",
+  "Taille du titre": "Headline size",
+  "Luminosité du texte (%)": "Text brightness (%)",
+  "Durée d'un titre (s)": "Time per headline (s)",
+  "Durée du fondu (s)": "Fade duration (s)",
+  "Veille": "Sleep screen", "Titres (flux RSS)": "Headlines (RSS feed)", "l'heure seule": "clock only", "lecture du flux…": "reading the feed…", "flux illisible : ": "unreadable feed: ",
+  "script neon_media_news absent de Home Assistant": "neon_media_news script missing in Home Assistant", "adresse du flux, vide = l'heure seule": "feed address, empty = clock only",
+  "adresse invalide": "invalid address", "flux trop gros": "feed too large", "ce n'est pas un flux RSS": "not an RSS feed", "flux sans article": "no article in the feed", "flux vide": "empty feed",
   "Dossier des préréglages .feq (URL, avec index.json)": "Folder of .feq presets (URL, with index.json)",
   "Seconde teinte (mélangée à la première)": "Second hue (blended with the first)",
   "Éclat des couleurs (0 = pastel d'origine, 1 = couleur pure)": "Color vividness (0 = original pastel, 1 = pure color)",
@@ -445,6 +457,11 @@ const EQ_LOOK = { eq_curve_glow: 1.0, eq_fill: 0.18, eq_spec: 0.55, eq_thumb: 1.
 const XFADE = 4;
 const TILES_HIDE = 15;
 const SLEEP_AFTER = 5; // min sans lecture ni geste avant la veilleuse horloge
+// Titres RSS en veille. Valeurs réglées à l'œil au banc (ha-card-preview-bench, 2026-12-24) : ne pas les rechoisir au jugé.
+const NEWS_LOOK = { news_photo: 45, news_veil: 80, news_blur: 0, news_size: 3.2, news_text: 85, news_every: 25, news_fade: 1.2 };
+const NEWS_TTL = 900000, NEWS_RETRY = 120000, NEWS_STALE = 6 * 3600000; // ms : relecture du flux, nouvel essai après un échec, âge où l'heure revient
+const NEWS_HOLD = 10000; // ms sans rotation après un mouvement de souris sur le titre : il ne change pas sous le clic
+const NEWS_WAIT = 2000; // ms sans changement d'adresse avant de la demander : l'éditeur renvoie la config à chaque frappe
 // Page Réglages : ce qu'on règle sur l'appareil, gardé dans ce navigateur et prioritaire sur la config de la carte.
 // Palettes : [nom, teinte, seconde teinte]. La première est l'aspect par défaut.
 const PALETTES = [["Origine", 217, 272], ["Tokyo", 188, 318], ["Vapor", 275, 175], ["Boréale", 150, 200], ["Glace", 195, 230],
@@ -455,7 +472,7 @@ const SET_UI = {
   tiles_hide: ["Replier les tuiles", (v) => (v ? tx("après ") + v + " s" : tx("jamais"))],
   sleep_after: ["Éteindre l'écran", (v) => (v ? tx("après ") + v + " min" : tx("jamais"))], crossfade: ["Fondu entre titres", (v) => (v ? v + " s" : tx("coupé"))],
 };
-const SET_KEYS = ["theme", "font", "palette_ha", ...Object.keys(SET_UI)];
+const SET_KEYS = ["theme", "font", "palette_ha", "news_url", ...Object.keys(SET_UI)];
 // Tuiles repliées, la zone de lecture occupe toute la largeur : seule une bande au bord droit les rouvre, sinon une souris qui traîne sur le titre ou les commandes les ferait revenir.
 const WAKE_ZONE = 0.14; // fraction de la largeur de l'écran, depuis le bord droit
 const WAKE_DWELL = 1500; // ms d'arrêt de la souris dans cette bande avant de rouvrir : un simple passage ne compte pas
@@ -463,7 +480,16 @@ const NO_WAKE = ".transport, .bar, .knob, .np .cover, .nmv"; // commandes du lec
 Object.assign(RANGES, {
   eq_curve_glow: [0, 2, 0.05], eq_fill: [0, 0.6, 0.01], eq_spec: [0, 1, 0.05], eq_thumb: [0.6, 1.6, 0.05], eq_q: [0.5, 3, 0.1],
   crossfade: [0, 12, 1], tiles_hide: [0, 120, 5], sleep_after: [0, 60, 1],
+  news_photo: [0, 100, 5], news_veil: [0, 100, 5], news_blur: [0, 3, 0.1], news_size: [2, 7, 0.1], news_text: [20, 100, 5], news_every: [5, 120, 5], news_fade: [0, 4, 0.1],
 });
+
+// Âge d'un article dans la langue de HA ; vide sans date, ou si l'horloge du flux est en avance de plus d'une heure.
+function newsAge(t) {
+  const m = t ? Math.round((Date.now() / 1000 - t) / 60) : NaN;
+  if (!(m > -60)) return "";
+  const [v, u] = m < 60 ? [Math.max(1, m), "minute"] : m < 1440 ? [Math.round(m / 60), "hour"] : [Math.round(m / 1440), "day"];
+  return new Intl.RelativeTimeFormat(LOC(), { style: "short" }).format(-v, u);
+}
 
 // Fichiers .feq de foobar2000 : 18 gains en dB, un par ligne, sur ces bandes ; ramenés à nos 10 octaves en log2 f.
 const FEQ18 = [55, 77, 110, 156, 220, 311, 440, 622, 880, 1200, 1800, 2500, 3500, 5000, 7000, 10000, 14000, 20000];
@@ -1095,7 +1121,7 @@ class NeonMediaCard extends HTMLElement {
     if (this._adopted) { this._adopted.setConfig(config); return; }
     config = { ...config, ...this._setLoad() };
     const c = { theme: "graphite", media_folder: "media-source://media_source/local", dlna_folder: "media-source://dlna_dms", entity: "", source: "", ...config };
-    const dflt = { ...LOOK, ...EQ_LOOK, crossfade: XFADE, tiles_hide: TILES_HIDE, sleep_after: SLEEP_AFTER };
+    const dflt = { ...LOOK, ...EQ_LOOK, crossfade: XFADE, tiles_hide: TILES_HIDE, sleep_after: SLEEP_AFTER, ...NEWS_LOOK };
     for (const k of Object.keys(dflt)) c[k] = clamp(num(config[k], dflt[k]), RANGES[k][0], RANGES[k][1]);
     c.visu_open = config.visu_open === "full" ? "full" : "screen";
     c.visu = { ...VISU };
@@ -1103,6 +1129,7 @@ class NeonMediaCard extends HTMLElement {
     // seconde teinte non réglée : elle suit la teinte (écart historique de 55°)
     if (!Number.isFinite(+config.hue2) || config.hue2 === null || config.hue2 === "") c.hue2 = (c.hue + 55) % 360;
     c.index_url = typeof config.index_url === "string" && config.index_url.trim() ? config.index_url.trim() : DATA_BASE + "index.json";
+    c.news_url = typeof config.news_url === "string" ? config.news_url.trim() : "";
     const outs = Array.isArray(config.outputs) ? config.outputs : typeof config.outputs === "string" ? [config.outputs] : [];
     c.outputs = outs.filter((e) => typeof e === "string" && e.startsWith("media_player.")).map((e) => e.trim());
     c.eq_folder = typeof config.eq_folder === "string" && config.eq_folder.trim() ? config.eq_folder.trim() : DATA_BASE + "eq/";
@@ -1207,7 +1234,7 @@ class NeonMediaCard extends HTMLElement {
       '<div class="keys">' + KEYS.map((k) => '<button class="key" data-k="' + k[0] + '" aria-label="' + tx(k[1]) + '"><span>' + svg(k[0]) + "</span></button>").join("") + "</div>" +
       '<div class="knob" role="slider" tabindex="0" aria-label="Volume" aria-valuemin="0" aria-valuemax="100">' +
       '<div class="cap"></div><svg viewBox="0 0 100 100"><circle class="trk" cx="50" cy="50" r="46"/><circle class="arc" cx="50" cy="50" r="46" transform="rotate(135 50 50)"/></svg></div>' +
-      '<div class="screen"><canvas></canvas><div class="nite" aria-hidden="true"></div><div class="ui">' +
+      '<div class="screen"><canvas></canvas><div class="nite" aria-hidden="true"></div><div class="news" aria-hidden="true"><div class="lay"><i></i><a class="ntx" target="_blank" rel="noopener noreferrer" tabindex="-1"><h4></h4><p></p></a></div><div class="lay"><i></i><a class="ntx" target="_blank" rel="noopener noreferrer" tabindex="-1"><h4></h4><p></p></a></div></div><div class="ui">' +
       '<header class="status"><span class="clock">--:--</span>' +
       '<span class="pill"><i></i><span class="srcn"></span></span><span class="sp"></span>' +
       '<span class="pill"><span class="ic">' + svg("out") + '</span><span class="outn"></span></span>' +
@@ -1271,6 +1298,17 @@ class NeonMediaCard extends HTMLElement {
         this.$('.spg [data-a="setpalha"]')?.classList.remove("on");
       }
     });
+    // Le conteneur écoute le clavier pour le réveil de l'écran : la saisie ne doit pas lui parvenir.
+    for (const ev of ["keydown", "keyup", "keypress", "input"]) this.$(".spg").addEventListener(ev, (e) => {
+      const t = e.target;
+      if (!t.matches?.(".nwu")) return;
+      e.stopPropagation();
+      this._lastAct = performance.now(); // taper compte comme un geste : pas de veille en pleine saisie
+      if (ev !== "keydown" || e.isComposing) return;
+      if (e.key === "Enter") { e.preventDefault(); this._newsSet(t.value); }
+      else if (e.key === "Escape") { e.preventDefault(); t.value = this._cfg.news_url; }
+    });
+    this.$(".spg").addEventListener("change", (e) => { if (e.target.matches?.(".nwu") && e.target.value.trim() !== this._cfg.news_url) this._newsSet(e.target.value); });
     this.$(".spg").addEventListener("change", (e) => { if (this.S.page === "set" && e.target.matches?.('input[type="range"]')) this._setRender(); });
     // Logos de stations : beaucoup d'URL mortes ; l'icône radio remplace l'image cassée.
     this.$(".spg").addEventListener("error", (e) => { const t = e.target; if (this.S.page === "radio" && t.tagName === "IMG") { t.insertAdjacentHTML("afterend", svg("radio")); t.remove(); } }, true);
@@ -1340,6 +1378,13 @@ class NeonMediaCard extends HTMLElement {
     st.setProperty("--blur", c.blur + "px");
     st.setProperty("--fond", c.fond);
     st.setProperty("--ts", c.text);
+    st.setProperty("--n-ph", c.news_photo / 100);
+    st.setProperty("--n-ve", c.news_veil / 100);
+    st.setProperty("--n-tx", c.news_text / 100);
+    st.setProperty("--n-sz", c.news_size);
+    st.setProperty("--n-bl", c.news_blur ? "blur(" + c.news_blur + "cqw)" : "none");
+    st.setProperty("--n-in", c.news_blur ? "-" + 2 * c.news_blur + "cqw" : "0px"); // déborde pour cacher les bords transparents du flou
+    st.setProperty("--n-fo", (REDUCED ? 0 : c.news_fade) + "s");
     st.setProperty("--cg", c.eq_curve_glow);
     st.setProperty("--thumb", c.eq_thumb);
     this.$(".curve .s0").setAttribute("stop-opacity", c.eq_fill);
@@ -1712,6 +1757,12 @@ class NeonMediaCard extends HTMLElement {
   _wake(e) {
     // Écran en veille : un survol à la souris ou un geste le rallume ; le clic qui suit un toucher est avalé (_onClick).
     if (this._sleep) {
+      // Titres affichés : seuls un clic, un toucher ou une touche rallument, et le titre lui-même ouvre l'article.
+      if (e && this._scr.classList.contains("hasnews")) {
+        const on = e.target?.closest?.(".ntx[href]");
+        if (on && e.type === "pointermove" && e.pointerType !== "touch") this._nwHover = Date.now();
+        if ((on && e.type === "pointerdown") || e.type === "pointermove" || e.type === "wheel") return;
+      }
       if (e && (e.type === "pointerdown" || e.type === "keydown" || e.type === "wheel" || (e.type === "pointermove" && e.pointerType !== "touch"))) {
         if (e.type === "pointerdown") this._wokeAt = performance.now();
         this._setSleep(false);
@@ -1763,6 +1814,120 @@ class NeonMediaCard extends HTMLElement {
       this._idleArm();
       this._loop();
     }
+  }
+
+  /* ── veille : titres d'un flux RSS lu par pyscript.neon_media_news, l'heure tant qu'il n'y en a pas ── */
+  // Appelé une fois par seconde par la boucle de veille. Date.now() et non performance.now(), qui peut se figer quand la tablette dort.
+  _newsTick() {
+    const d = Date.now(), url = this._cfg.news_url;
+    if (this._nw?.url !== url) {
+      this._newsNew(url);
+      this._nw.ask = d + NEWS_WAIT;
+    }
+    const n = this._nw;
+    if (!url || document.hidden || !this._visible) return;
+    if (d >= n.ask && this._newsSvc()) this._newsAsk(n);
+    if (n.items.length && d - n.at > NEWS_STALE) { n.items = []; n.next = 0; n.i = -1; n.k++; this._newsOff(); }
+    if (!n.items.length || d < n.next || d - (this._nwHover || 0) < NEWS_HOLD) return;
+    const every = this._cfg.news_every * 1000;
+    n.next = d + every + 10000; // photo qui n'arrive jamais : on passe au suivant
+    n.i = (n.i + 1) % n.items.length;
+    const it = n.items[n.i], k = ++n.k;
+    const show = (im) => {
+      if (this._nw !== n || n.k !== k) return;
+      n.next = Date.now() + every;
+      this._newsShow(it, n.src, im);
+    };
+    const load = (l) => {
+      const u = l.shift();
+      if (!u) { show(null); return; }
+      const im = new Image();
+      im.alt = "";
+      im.referrerPolicy = "no-referrer";
+      im.onload = () => show(im);
+      im.onerror = () => load(l);
+      im.src = u;
+    };
+    load([...new Set([it.image, it.thumb])].filter((u) => /^https?:\/\//i.test(u || "")));
+  }
+
+  _newsSvc() {
+    return !!this._hass?.services?.pyscript?.neon_media_news;
+  }
+
+  _newsNew(url) {
+    this._nw = { url, ask: 0, at: 0, next: 0, i: -1, k: 0, items: [], src: "", err: "", busy: false };
+    this._newsOff();
+  }
+
+  _newsAsk(n) {
+    n.ask = Date.now() + NEWS_TTL;
+    n.busy = true;
+    return this._hass.callWS({ type: "call_service", domain: "pyscript", service: "neon_media_news", service_data: { url: n.url }, return_response: true })
+      .then((r) => {
+        const x = r?.response, l = (Array.isArray(x?.items) ? x.items : []).filter((a) => a && typeof a.title === "string" && a.title);
+        if (!l.length) throw new Error(x?.error || "flux vide");
+        if (l[0].title !== n.items[0]?.title) n.i = -1; // du neuf : on repart du plus récent
+        n.items = l; n.src = String(x.source || ""); n.at = Date.now(); n.err = "";
+      })
+      .catch((e) => { n.ask = Date.now() + NEWS_RETRY; n.err = String(e?.message || "flux vide"); })
+      .then(() => { n.busy = false; });
+  }
+
+  // Champ « Titres (flux RSS) » de la page Réglages : l'adresse est gardée puis essayée tout de suite, le résultat s'affiche sous le nom.
+  _newsSet(v) {
+    v = v.trim();
+    if (v && !/^[a-z]+:\/\//i.test(v)) v = "https://" + v;
+    const i = this.$(".spg .nwu");
+    if (i) i.value = v;
+    if (this._nw?.url === v && this._nw.busy && this._cfg.news_url === v) return; // Entrée puis OK, ou sortie du champ puis OK : un seul essai
+    const raw = this._cfgRaw?.news_url, card = typeof raw === "string" ? raw.trim() : "";
+    this._setPut("news_url", v === card ? undefined : v);
+    this._newsNew(v);
+    if (v && this._newsSvc()) this._newsAsk(this._nw).then(() => this._newsRow());
+    this._newsRow();
+  }
+
+  _newsInfo() {
+    const url = this._cfg.news_url, n = this._nw?.url === url ? this._nw : null;
+    if (!url) return tx("l'heure seule");
+    if (!this._newsSvc()) return tx("script neon_media_news absent de Home Assistant");
+    if (n?.busy) return tx("lecture du flux…");
+    if (n?.err) return tx("flux illisible : ") + tx(n.err).slice(0, 90);
+    if (n?.items.length) return (n.src ? n.src + " · " : "") + n.items.length + tx(n.items.length > 1 ? " actus" : " actu");
+    try { return new URL(url).hostname; } catch (e) { return tx("adresse invalide"); }
+  }
+
+  // Mise à jour sur place : redessiner la page ferait perdre la saisie en cours, ou le clic qui a fait quitter le champ.
+  _newsRow() {
+    const i = this.S.page === "set" && this.$(".spg .nwu");
+    if (!i) return;
+    const r = i.closest(".setr"), ov = this._setLoad(), all = this.$('.spg [data-a="setall"]');
+    r.classList.toggle("mod", "news_url" in ov);
+    r.querySelector(".rst").hidden = !("news_url" in ov);
+    r.querySelector(".nm small").textContent = this._newsInfo();
+    all.disabled = !Object.keys(ov).length;
+    all.querySelector("small").textContent = this._setCount(ov);
+  }
+
+  // Deux calques en alternance : le nouveau se remplit caché puis les deux se fondent.
+  _newsShow(it, src, im) {
+    const [a, b] = this._root.querySelectorAll(".news .lay"), to = a.classList.contains("on") ? b : a;
+    to.querySelector("img")?.remove();
+    if (im) to.prepend(im);
+    const l = to.querySelector(".ntx");
+    if (/^https?:\/\//i.test(it.link || "")) l.href = it.link;
+    else l.removeAttribute("href");
+    to.querySelector("h4").textContent = it.title;
+    to.querySelector("p").textContent = [src, newsAge(it.date)].filter(Boolean).join(" · ");
+    (to === a ? b : a).classList.remove("on");
+    to.classList.add("on");
+    this._scr.classList.add("hasnews");
+  }
+
+  _newsOff() {
+    this._scr.classList.remove("hasnews");
+    for (const l of this._root.querySelectorAll(".news .lay")) l.classList.remove("on");
   }
 
   _setIdle(on) {
@@ -3004,9 +3169,14 @@ class NeonMediaCard extends HTMLElement {
     const r = {};
     if (!o || typeof o !== "object") return r;
     for (const k of SET_KEYS) {
-      if (k === "theme" ? THEMES.includes(o[k]) : k === "font" ? FONT_IDS.includes(o[k]) : Number.isFinite(o[k])) r[k] = o[k];
+      if (k === "theme" ? THEMES.includes(o[k]) : k === "font" ? FONT_IDS.includes(o[k]) : k === "news_url" ? typeof o[k] === "string" : Number.isFinite(o[k])) r[k] = o[k];
     }
     return r;
+  }
+
+  _setCount(ov) {
+    const n = Object.keys(ov).length;
+    return n ? n + (n > 1 ? tx(" réglages faits ici, prioritaires") : tx(" réglage fait ici, prioritaire")) + tx(" sur ceux de l'éditeur") : tx("aucun réglage propre à cet appareil");
   }
 
   _setPut(k, v) {
@@ -3041,7 +3211,7 @@ class NeonMediaCard extends HTMLElement {
     if (this.S.page !== "set") return;
     const c = this._cfg, ov = this._setLoad(), S = this.S, n = Object.keys(ov).length;
     const mod = (k) => (k in ov ? " mod" : "");
-    const rst = (k) => (k in ov ? '<button class="chip rst" data-a="setrst" data-o="' + k + '" title="' + tx("Revenir à la valeur de la carte") + '" aria-label="' + tx("Revenir à la valeur de la carte") + '">↺</button>' : "");
+    const rst = (k, keep) => (keep || k in ov ? '<button class="chip rst"' + (k in ov ? "" : " hidden") + ' data-a="setrst" data-o="' + k + '" title="' + tx("Revenir à la valeur de la carte") + '" aria-label="' + tx("Revenir à la valeur de la carte") + '">↺</button>' : "");
     const sl = (k) => {
       const [l0, fmt] = SET_UI[k], lab = tx(l0), [lo, hi, step] = RANGES[k];
       return '<div class="setr' + mod(k) + (k === "hue" || k === "hue2" ? " " + k : "") + '"><span class="nm">' + lab + "<small>" + fmt(c[k]) + "</small></span>" +
@@ -3062,16 +3232,20 @@ class NeonMediaCard extends HTMLElement {
     h += '<p class="sph">' + tx("Écran") + '</p><div class="setr' + mod("font") + '"><span class="nm">' + tx("Police") + '<small>' + tx(FONTS.find((f) => f[0] === c.font)[1]) +
       '</small></span><span class="setc">' + FONTS.map((f) => '<button class="chip' + (c.font === f[0] ? " on" : "") + '" data-a="setfont" data-o="' + f[0] +
       '" style="font-family:' + esc(fontStack(f)) + '">' + tx(f[1]) + "</button>").join("") + "</span>" + rst("font") + "</div>" + ["glow", "glass", "blur", "aurora", "fond", "text", "tiles_hide", "sleep_after"].map(sl).join("");
+    h += '<p class="sph">' + tx("Veille") + '</p><div class="setr' + mod("news_url") + '"><span class="nm">' + tx("Titres (flux RSS)") + "<small>" + esc(this._newsInfo()) +
+      '</small></span><input class="nwu" type="url" inputmode="url" data-k="news_url" maxlength="500" spellcheck="false" autocomplete="off" autocapitalize="off" value="' + esc(c.news_url) +
+      '" placeholder="' + tx("adresse du flux, vide = l'heure seule") + '" aria-label="' + tx("Titres (flux RSS)") + '"><button class="chip" data-a="setnews">OK</button>' + rst("news_url", true) + "</div>";
     h += '<p class="sph">' + tx("Son") + '</p>' + sl("crossfade");
     const lib = S.libs.mp3;
     h += '<p class="sph">' + tx("Bibliothèque") + '</p>' + btn("setlib", svg(TILES.find((t) => t.id === "mp3").ic), tx("Relire le dossier MP3"),
       S.loading === "mp3" ? tx("Lecture en cours…") : lib ? lib.tracks.length.toLocaleString(LOC()) + tx(" titres") + (lib.indexed ? tx(" · index du ") + lib.indexed : "") : tx("régénère l'index côté HA puis le relit"), !!S.loading);
     h += '<p class="sph">' + tx("Cet appareil") + '</p>' + btn("setall", svg("back"), tx("Revenir aux réglages de la carte"),
-      n ? n + (n > 1 ? tx(" réglages faits ici, prioritaires") : tx(" réglage fait ici, prioritaire")) + tx(" sur ceux de l'éditeur") : tx("aucun réglage propre à cet appareil"), !n);
+      this._setCount(ov), !n);
     h += '<p class="setv">' + TAG + " " + VERSION + "</p>";
-    const g = this.$(".spg"), y = g.scrollTop, f = this._root.activeElement?.dataset?.k;
+    const g = this.$(".spg"), y = g.scrollTop, a = this._root.activeElement, f = a?.dataset?.k, typed = a?.matches?.(".nwu") ? a.value : null;
     g.innerHTML = h;
     g.scrollTop = y;
+    if (typed !== null) g.querySelector(".nwu").value = typed; // saisie en cours
     if (f) g.querySelector('input[data-k="' + f + '"]')?.focus();
   }
 
@@ -3110,6 +3284,7 @@ class NeonMediaCard extends HTMLElement {
   }
 
   _setAct(a, o) {
+    if (a === "setnews") { this._newsSet(this.$(".spg .nwu").value); return; }
     if (a === "setth" && THEMES.includes(o)) this._setPut("theme", o);
     else if (a === "setfont" && FONT_IDS.includes(o)) this._setPut("font", o);
     else if (a === "setpal" && PALETTES[+o]) this._setPut({ hue: PALETTES[+o][1], hue2: PALETTES[+o][2], palette_ha: 0 });
@@ -4232,14 +4407,14 @@ class NeonMediaCard extends HTMLElement {
     if (clock !== this._clock) { this.$(".clock").textContent = this.$(".nite").textContent = clock; this._clock = clock; }
     const pl = this._playing(), pp = pl ? "pause" : "play";
     // lecture demandée mais pas de données (disque en veille) : sans ce message la card semble bloquée
-    const w = pl && !live && S.src !== "spotify" && !this._rmE() && !this._audio.error && this._audio.readyState < 3;
+    const w = pl && !live && S.src !== "spotify" && !this._rmE() && this._audio && !this._audio.error && this._audio.readyState < 3;
     this._wAt = w ? this._wAt || now : 0;
     const cold = w && now - this._wAt > 3000;
     if (cold !== !!this._cold) { this._cold = cold; if (S.src !== "spotify") this._showTrack(); }
     if (pp !== this._pp) { this.$(".pp").innerHTML = svg(pp); this._pp = pp; }
     // Veille : une lecture, même lancée ailleurs (Spotify, sortie suivie), compte comme une activité et rallume l'écran.
     if (pl) this._lastAct = now;
-    if (this._sleep) { if (pl) this._setSleep(false); return; }
+    if (this._sleep) { if (pl) this._setSleep(false); else this._newsTick(); return; }
     if (c.sleep_after && now - (this._lastAct ??= now) > c.sleep_after * 60000) { this._setSleep(true); return; }
 
     const gl = this._gl;
@@ -4291,6 +4466,8 @@ class NeonMediaCard extends HTMLElement {
 
 /* ── éditeur ── */
 const LABELS = {
+  news_url: "Flux RSS (URL, vide = l'heure seule)", news_photo: "Photo (%)", news_veil: "Voile sous le titre (%)", news_blur: "Flou de la photo",
+  news_size: "Taille du titre", news_text: "Luminosité du texte (%)", news_every: "Durée d'un titre (s)", news_fade: "Durée du fondu (s)",
   entity: "Lecteur Spotify (media_player)",
   source: "Appareil à réveiller si Spotify dort (sinon le premier de la liste)",
   album_entity: "Disque du jour (capteur dont l'état est un lien spotify:, optionnel)",
@@ -4347,6 +4524,8 @@ class NeonMediaCardEditor extends HTMLElement {
         { name: "font", selector: { select: { mode: "dropdown", options: FONTS.map((f) => ({ value: f[0], label: tx(f[1]) })) } } },
         { name: "palette_ha", selector: { boolean: {} } },
         ...Object.keys(LOOK).map(sl), sl("tiles_hide"), sl("sleep_after")] },
+      { type: "expandable", name: "nwx", flatten: true, title: tx("Titres en veille (flux RSS)"),
+        schema: [{ name: "news_url", selector: { text: {} } }, ...Object.keys(NEWS_LOOK).map(sl)] },
       { type: "expandable", name: "eqx", flatten: true, title: tx("Égaliseur et fondu"),
         schema: [...Object.keys(EQ_LOOK).map(sl), sl("crossfade"), { name: "eq_folder", selector: { text: {} } }] },
       { type: "expandable", name: "vzx", flatten: true, title: tx("Visu plein écran"), schema: [
@@ -4372,7 +4551,7 @@ class NeonMediaCardEditor extends HTMLElement {
     }
     this._form.hass = this._hass;
     this._form.schema = this._schema();
-    this._defaults = { theme: "graphite", font: "system", ...LOOK, hue2: (num(this._config.hue, LOOK.hue) + 55) % 360, ...EQ_LOOK, crossfade: XFADE, tiles_hide: TILES_HIDE, sleep_after: SLEEP_AFTER,
+    this._defaults = { theme: "graphite", font: "system", ...LOOK, hue2: (num(this._config.hue, LOOK.hue) + 55) % 360, ...EQ_LOOK, crossfade: XFADE, tiles_hide: TILES_HIDE, sleep_after: SLEEP_AFTER, ...NEWS_LOOK,
       visu_open: "screen", ...Object.fromEntries(VISU_ED.map((k) => ["visu_" + k, VISU[k]])) };
     this._form.data = { ...this._defaults, ...this._config };
   }
