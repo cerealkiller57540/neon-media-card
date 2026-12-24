@@ -102,7 +102,7 @@ def _read(url):
         thumb = photo(e)
         # Blabbermouth ne met qu'une vignette de 420 px dans son flux ; la même photo existe en 638 px.
         big = thumb
-        if (urllib.parse.urlparse(thumb).hostname or "").endswith("blabbermouth.net"):
+        if ("." + (urllib.parse.urlparse(thumb).hostname or "")).endswith(".blabbermouth.net"):
             big = re.sub(r"_420x\d+(\.\w+)$", r"_638\1", thumb)
         items.append({"title": title, "image": big, "thumb": thumb, "link": link(e),
                       "date": when(text(e, "pubdate", "published", "updated", "date"))})
