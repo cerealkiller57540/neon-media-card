@@ -1,7 +1,7 @@
 // neon-media-card : façade d'autoradio double DIN, écran WebGL (aurore + spectre LED) sous du verre HTML.
 // Sources : dossier de médias HA et DLNA lus par le navigateur (vrai spectre via AnalyserNode),
 // Spotify piloté par son media_player (le son sort ailleurs : spectre simulé).
-const VERSION = "0.23.7";
+const VERSION = "0.23.11";
 const TAG = "neon-media-card";
 const OLD_TAG = "autoradio-card"; // nom jusqu'à la 0.16 : alias du type et reprise des réglages par appareil
 const MODULE_URL = new URL(import.meta.url);
@@ -175,7 +175,7 @@ const EN = {
   "Préréglage borné à ±12 dB": "Preset clamped to ±12 dB",
   "Préréglage illisible : ": "Preset unreadable: ",
   "Bloqué : flux http dans une page https": "Blocked: http stream in an https page",
-  "Lecture impossible : ": "Cannot play: ",
+  "Lecture impossible : ": "Cannot play: ", "En attente du fichier…": "Waiting for the file…",
   "titre": "track",
   "Prêt": "Ready",
   "Touchez pour lire": "Tap to play",
@@ -459,6 +459,7 @@ const SET_KEYS = ["theme", "font", "palette_ha", ...Object.keys(SET_UI)];
 // Tuiles repliées, la zone de lecture occupe toute la largeur : seule une bande au bord droit les rouvre, sinon une souris qui traîne sur le titre ou les commandes les ferait revenir.
 const WAKE_ZONE = 0.14; // fraction de la largeur de l'écran, depuis le bord droit
 const WAKE_DWELL = 1500; // ms d'arrêt de la souris dans cette bande avant de rouvrir : un simple passage ne compte pas
+const NO_WAKE = ".transport, .bar, .knob, .np .cover, .nmv"; // commandes du lecteur, pochette et visu : les toucher ne rouvre pas les tuiles
 Object.assign(RANGES, {
   eq_curve_glow: [0, 2, 0.05], eq_fill: [0, 0.6, 0.01], eq_spec: [0, 1, 0.05], eq_thumb: [0.6, 1.6, 0.05], eq_q: [0.5, 3, 0.1],
   crossfade: [0, 12, 1], tiles_hide: [0, 120, 5], sleep_after: [0, 60, 1],
@@ -1707,7 +1708,7 @@ class NeonMediaCard extends HTMLElement {
   }
 
   // Repliées, les tuiles ne reviennent au survol que si la souris s'attarde WAKE_DWELL ms sur leur emplacement
-  // (mince bande au bord droit de l'écran) ; la molette règle le volume et ne les rouvre pas. Clic, toucher, clavier : partout sauf sur les commandes du lecteur.
+  // (mince bande au bord droit de l'écran) ; la molette règle le volume et ne les rouvre pas. Clic, toucher, clavier : partout sauf sur NO_WAKE.
   _wake(e) {
     // Écran en veille : un survol à la souris ou un geste le rallume ; le clic qui suit un toucher est avalé (_onClick).
     if (this._sleep) {
@@ -1722,12 +1723,11 @@ class NeonMediaCard extends HTMLElement {
     if (this._idle && e && e.type === "pointermove" && e.pointerType !== "touch") {
       const r = this.$(".ui").getBoundingClientRect();
       const inZone = e.clientX >= r.right - r.width * WAKE_ZONE && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
-      if (!inZone || e.target?.closest?.(".tb, .bar, .knob")) this._dwellStop();
+      if (!inZone || e.target?.closest?.(NO_WAKE)) this._dwellStop();
       else this._dwellT ||= setTimeout(() => { this._dwellT = null; this._setIdle(false); this._idleArm(); }, WAKE_DWELL);
       return;
     }
-    // Les commandes du lecteur (transport, barre de lecture, volume) ne rouvrent pas les tuiles repliées.
-    if (this._idle && e?.target?.closest?.(".tb, .bar, .knob")) return;
+    if (this._idle && e?.target?.closest?.(NO_WAKE)) return;
     if (this._idle) this._setIdle(false);
     this._idleArm();
   }
@@ -2302,7 +2302,7 @@ class NeonMediaCard extends HTMLElement {
     if (tr.live) this._liveUrl = url;
     const cur = this._audio, wa = this._wa(cur) ? cur : this._auWA;
     // Changement de titre pendant la lecture : fondu court sur l'autre élément Web Audio au lieu d'une coupure.
-    const quick = !tr.live && same && this._cfg.crossfade > 0 && this._xg && this._auWA2 && this._wa(cur) && !cur.paused;
+    const quick = !tr.live && same && this._cfg.crossfade > 0 && this._xg && this._auWA2 && this._wa(cur) && !cur.paused && cur.readyState > 2;
     const next = quick ? (cur === this._auWA ? this._auWA2 : this._auWA)
       : tr.live ? (this._noCors?.has(url) ? this._auDirect : wa) : same ? wa : this._auDirect;
     if (quick) this._xfQuick(cur, next);
@@ -2380,7 +2380,7 @@ class NeonMediaCard extends HTMLElement {
     const m = tr && this._tagC?.get(tr.id);
     const title = m?.title || (tr ? tr.title.replace(/\.(mp3|flac|ogg|opus|m4a|aac|wav)$/i, "") : lib ? tx("Prêt") : tx("Touchez pour lire"));
     this._setTitle(m?.artist ? m.artist + " - " + title : title);
-    this.$(".artist").textContent = lib ? (m?.album || lib.title) + (tr ? " · " + (S.idx + 1) + "/" + S.queue.length : "") : "";
+    this.$(".artist").textContent = this._cold ? tx("En attente du fichier…") : lib ? (m?.album || lib.title) + (tr ? " · " + (S.idx + 1) + "/" + S.queue.length : "") : "";
     const art = m?.art || (tr?.thumb ? this._abs(tr.thumb) : "");
     // Tags du titre pas encore lus : l'ancienne pochette reste, le fondu ira droit vers la nouvelle (sans passer par la neutre).
     if (!tr || m || tr.thumb) this._setCover(art);
@@ -2534,7 +2534,8 @@ class NeonMediaCard extends HTMLElement {
     if (!this._audio?.src) { this._playIdx(S.idx); return; }
     if (this._audio.paused) {
       this._actx?.resume();
-      this._audio.play().catch((e) => this._onError(this._audio, e));
+      const a = this._audio;
+      a.play().catch((e) => { if (e.name !== "AbortError") this._onError(a, e); });
     } else if (this._rdLive()) this._rdStop();
     else {
       this._xfStop(this._audio);
@@ -4230,6 +4231,11 @@ class NeonMediaCard extends HTMLElement {
     const d = new Date(), clock = String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
     if (clock !== this._clock) { this.$(".clock").textContent = this.$(".nite").textContent = clock; this._clock = clock; }
     const pl = this._playing(), pp = pl ? "pause" : "play";
+    // lecture demandée mais pas de données (disque en veille) : sans ce message la card semble bloquée
+    const w = pl && !live && S.src !== "spotify" && !this._rmE() && !this._audio.error && this._audio.readyState < 3;
+    this._wAt = w ? this._wAt || now : 0;
+    const cold = w && now - this._wAt > 3000;
+    if (cold !== !!this._cold) { this._cold = cold; if (S.src !== "spotify") this._showTrack(); }
     if (pp !== this._pp) { this.$(".pp").innerHTML = svg(pp); this._pp = pp; }
     // Veille : une lecture, même lancée ailleurs (Spotify, sortie suivie), compte comme une activité et rallume l'écran.
     if (pl) this._lastAct = now;
