@@ -1,7 +1,7 @@
 // neon-media-card : façade d'autoradio double DIN, écran WebGL (aurore + spectre LED) sous du verre HTML.
 // Sources : dossier de médias HA et DLNA lus par le navigateur (vrai spectre via AnalyserNode),
 // Spotify piloté par son media_player (le son sort ailleurs : spectre simulé).
-const VERSION = "0.24.1";
+const VERSION = "0.25.2";
 const TAG = "neon-media-card";
 const OLD_TAG = "autoradio-card"; // nom jusqu'à la 0.16 : alias du type et reprise des réglages par appareil
 const MODULE_URL = new URL(import.meta.url);
@@ -461,6 +461,8 @@ const SLEEP_AFTER = 5; // min sans lecture ni geste avant la veilleuse horloge
 const NEWS_LOOK = { news_photo: 45, news_veil: 80, news_blur: 0, news_size: 3.2, news_text: 85, news_every: 25, news_fade: 1.2 };
 const NEWS_TTL = 900000, NEWS_RETRY = 120000, NEWS_STALE = 6 * 3600000; // ms : relecture du flux, nouvel essai après un échec, âge où l'heure revient
 const NEWS_HOLD = 10000; // ms sans rotation après un mouvement de souris sur le titre : il ne change pas sous le clic
+let TOUCHED = false; // un geste a déjà ouvert le lecteur depuis le chargement de la page ; au module : HA recrée la carte à chaque changement de vue
+const NEWS_LATE = 15000; // ms sans réponse de HA au premier chargement : les titres ne priment plus
 const NEWS_WAIT = 2000; // ms sans changement d'adresse avant de la demander : l'éditeur renvoie la config à chaque frappe
 // Page Réglages : ce qu'on règle sur l'appareil, gardé dans ce navigateur et prioritaire sur la config de la carte.
 // Palettes : [nom, teinte, seconde teinte]. La première est l'aspect par défaut.
@@ -1140,6 +1142,7 @@ class NeonMediaCard extends HTMLElement {
     this._cfg = c;
     if (prev && (prev.media_folder !== c.media_folder || prev.dlna_folder !== c.dlna_folder || prev.index_url !== c.index_url)) { this.S.libs = {}; this._idxP = null; }
     if (prev && prev.eq_folder !== c.eq_folder) this._feqP = this._feq = null;
+    if (prev && prev.news_url !== c.news_url) this._nwEdit = true;
     if (this._built) { this._applyLook(); this._idleArm(); }
     else if (this.isConnected) this.connectedCallback();
   }
@@ -1183,9 +1186,9 @@ class NeonMediaCard extends HTMLElement {
       LIVE.add(this);
     }
     if (!this._gl && !this._glFailed) this._initGL();
-    // Rien ne joue : la carte s'affiche en veilleuse, un survol ou un toucher la rallume.
+    // Rien ne joue, ou titres pas encore quittés d'un geste : la carte s'affiche en veilleuse.
     this._lastAct = performance.now();
-    this._setSleep(!!this._cfg.sleep_after && !this._playing());
+    this._setSleep(!!this._cfg.sleep_after && (!this._playing() || this._newsHold()));
     this._idleArm();
     this._loop();
   }
@@ -1321,7 +1324,7 @@ class NeonMediaCard extends HTMLElement {
       e.stopPropagation();
       if (ev === "keydown" && e.key === "Escape" && plq.value) { e.preventDefault(); plq.value = ""; q(""); }
     });
-    new IntersectionObserver((en) => { this._visible = en[0]?.isIntersecting !== false; }).observe(this._ar);
+    new IntersectionObserver((en) => { this._visible = en.at(-1)?.isIntersecting !== false; }).observe(this._ar); // un lot peut contenir [hors écran, à l'écran] : la dernière entrée fait foi
     this._built = true;
     this._applyLook();
     this._setVol(this.S.vol, false);
@@ -1758,17 +1761,19 @@ class NeonMediaCard extends HTMLElement {
     // Écran en veille : un survol à la souris ou un geste le rallume ; le clic qui suit un toucher est avalé (_onClick).
     if (this._sleep) {
       // Titres affichés : seuls un clic, un toucher ou une touche rallument, et le titre lui-même ouvre l'article.
-      if (e && this._scr.classList.contains("hasnews")) {
+      if (e && (this._scr.classList.contains("hasnews") || this._newsHold())) {
         const on = e.target?.closest?.(".ntx[href]");
         if (on && e.type === "pointermove" && e.pointerType !== "touch") this._nwHover = Date.now();
         if ((on && e.type === "pointerdown") || e.type === "pointermove" || e.type === "wheel") return;
       }
       if (e && (e.type === "pointerdown" || e.type === "keydown" || e.type === "wheel" || (e.type === "pointermove" && e.pointerType !== "touch"))) {
         if (e.type === "pointerdown") this._wokeAt = performance.now();
+        TOUCHED = true;
         this._setSleep(false);
       }
       return;
     }
+    if (e?.type === "pointerdown" || e?.type === "keydown" || e?.type === "wheel") TOUCHED = true; // carte déjà allumée (lecture au chargement, flux en panne)
     if (e?.type !== "pointerleave") this._lastAct = performance.now();
     if (this._idle && e && (e.type === "wheel" || e.type === "pointerleave")) { this._dwellStop(); return; }
     if (this._idle && e && e.type === "pointermove" && e.pointerType !== "touch") {
@@ -1821,8 +1826,9 @@ class NeonMediaCard extends HTMLElement {
   _newsTick() {
     const d = Date.now(), url = this._cfg.news_url;
     if (this._nw?.url !== url) {
+      const first = !this._nw && !this._nwEdit; // au chargement, l'adresse est complète : pas d'attente
       this._newsNew(url);
-      this._nw.ask = d + NEWS_WAIT;
+      if (!first) this._nw.ask = d + NEWS_WAIT;
     }
     const n = this._nw;
     if (!url || document.hidden || !this._visible) return;
@@ -1849,6 +1855,15 @@ class NeonMediaCard extends HTMLElement {
       im.src = u;
     };
     load([...new Set([it.image, it.thumb])].filter((u) => /^https?:\/\//i.test(u || "")));
+  }
+
+  // Vrai tant que les titres priment sur une lecture lancée ailleurs : aucun geste depuis le chargement, et un flux utilisable.
+  _newsHold() {
+    if (TOUCHED || !this._cfg.news_url || (this._hass && !this._newsSvc())) return false;
+    if (this.S.src !== "spotify" && !this._rmE() && this._playing()) return false; // son de ce navigateur : il a fallu un geste
+    const n = this._nw;
+    if (n?.url !== this._cfg.news_url || n.items.length) return true;
+    return !n.err && !(n.busy && Date.now() - (n.ask - NEWS_TTL) > NEWS_LATE); // ask = début de la demande + NEWS_TTL
   }
 
   _newsSvc() {
@@ -4412,9 +4427,9 @@ class NeonMediaCard extends HTMLElement {
     const cold = w && now - this._wAt > 3000;
     if (cold !== !!this._cold) { this._cold = cold; if (S.src !== "spotify") this._showTrack(); }
     if (pp !== this._pp) { this.$(".pp").innerHTML = svg(pp); this._pp = pp; }
-    // Veille : une lecture, même lancée ailleurs (Spotify, sortie suivie), compte comme une activité et rallume l'écran.
+    // Veille : une lecture, même lancée ailleurs (Spotify, sortie suivie), compte comme une activité et rallume l'écran, sauf _newsHold.
     if (pl) this._lastAct = now;
-    if (this._sleep) { if (pl) this._setSleep(false); else this._newsTick(); return; }
+    if (this._sleep) { if (pl && !this._newsHold()) this._setSleep(false); else this._newsTick(); return; }
     if (c.sleep_after && now - (this._lastAct ??= now) > c.sleep_after * 60000) { this._setSleep(true); return; }
 
     const gl = this._gl;

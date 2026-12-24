@@ -154,13 +154,14 @@
     background:linear-gradient(90deg, var(--acc), var(--acc-2)); box-shadow:0 0 calc(var(--glow) * 1cqw) var(--acc); }
   .ar .bar i::after{ content:""; position:absolute; right:-.7cqw; top:50%; width:1.4cqw; height:1.4cqw; margin-top:-.7cqw;
     border-radius:50%; background:#fff; box-shadow:0 0 calc(var(--glow) * 1.2cqw) var(--acc); }
-  .ar .transport{ display:flex; align-items:center; gap:1.8cqw; margin-top:.4cqw; }
+  .ar .transport{ display:flex; align-items:center; gap:min(1.8cqw, 3%); margin-top:.4cqw; }
   .ar .tb{ width:4.8cqw; height:4.8cqw; border-radius:50%; display:grid; place-items:center; color:rgb(var(--ink) / .85);
     transition:transform .12s ease, color .2s ease; }
-  .ar .tb span{ width:60%; height:60%; }
-  .ar .tb.mini span{ width:50%; height:50%; }
+  .ar .tb span{ width:min(100%, 2.88cqw); height:60%; }
+  .ar .tb.mini span{ width:min(100%, 2.4cqw); height:50%; }
+  .ar .tb.big span{ width:60%; }
   .ar .tb.on{ color:var(--acc); }
-  .ar .tb.big{ width:6.4cqw; height:6.4cqw; color:#05070a;
+  .ar .tb.big{ flex:none; width:6.4cqw; height:6.4cqw; color:#05070a;
     background:radial-gradient(circle at 35% 30%, #fff, hsl(var(--h) var(--vs) calc(80% + var(--vl))) 45%, var(--acc));
     box-shadow:0 0 calc(var(--glow) * 2.4cqw) var(--acc), inset 0 -.4cqw .8cqw rgba(0,0,0,.25); }
   .ar .tb.big svg{ fill:currentColor; stroke:none; }

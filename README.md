@@ -30,11 +30,11 @@ The card plays your files **in the browser itself**, through Web Audio: the equa
   <br><em>Tap the cover: the visualizer opens inside the screen, and the ⛶ button takes it full screen.</em>
 </p>
 <p>
-  <img src="https://raw.githubusercontent.com/cerealkiller57540/neon-media-card/main/images/headlines.png" alt="Sleeping screen showing a NASA headline over the dimmed photo of the Curiosity rover" width="720">
-  <br><em>Screen asleep: the headlines of your RSS feed take turns, each with its photo. Here, the NASA feed.</em>
+  <img src="https://raw.githubusercontent.com/cerealkiller57540/neon-media-card/main/images/headlines.png" alt="Sleeping screen showing a headline over its dimmed photo: a rover on an icy moon, a giant planet behind it" width="720">
+  <br><em>Screen asleep: the headlines of your RSS feed take turns, each with its photo. (Made-up headline.)</em>
 </p>
 
-*The screenshots show the French interface. The card follows your Home Assistant language: French or English.*
+*Every picture uses a different faceplate, palette and theme; the tracks and covers are made up. The card follows your Home Assistant language: French or English.*
 
 ## ✨ Features
 
@@ -111,7 +111,7 @@ The card is wide by design (a car stereo is about 2:1). It fits best in a full-w
 | `tiles_hide` | number | `15` | Fold the tiles after this many seconds without a gesture (`0` = never) |
 | `crossfade` | number | `4` | Crossfade between tracks, in seconds (`0` = cut) |
 | `sleep_after` | number | `5` | Minutes without playback or gesture before the screen falls asleep: the visuals stop and a dim clock stays (`0` = never). Any touch, key or wheel wakes it, and starting playback wakes it too |
-| `news_url` | string | | Address of an RSS or Atom feed. While the screen is asleep, its headlines replace the clock, with the article photo behind them. Needs `neon_media_news.py` (see below); without it, or if the feed cannot be read, the clock stays. Clicking a headline opens the article; a click anywhere else, or a key, wakes the screen, and a passing mouse does not |
+| `news_url` | string | | Address of an RSS or Atom feed. While the screen is asleep, its headlines replace the clock, with the article photo behind them. Needs `neon_media_news.py` (see below); without it, or if the feed cannot be read, the clock stays. Clicking a headline opens the article; a click anywhere else, or a key, wakes the screen, and a passing mouse does not. When the page loads, the headlines come first even if something is already playing on Spotify or another player, until your first gesture on the card |
 | `news_photo` | number | `45` | Photo brightness, in % (0 to 100) |
 | `news_veil` | number | `80` | Dark veil under the text, in % (0 to 100) |
 | `news_blur` | number | `0` | Photo blur (0 to 3) |
