@@ -3,8 +3,8 @@ Index de la bibliothèque musicale pour custom:neon-media-card.
 
 Le navigateur ne peut parcourir /media qu'un dossier à la fois (media_source/browse_media),
 ce qui plafonne la carte à 80 dossiers / 1000 titres. Ce script parcourt le disque côté
-serveur et écrit un seul fichier que la carte charge d'un coup :
-  /config/www/neon-media-card/index.json (+ .gz, servi compressé par HA si le navigateur l'accepte)
+serveur et écrit un seul fichier, /config/neon_media_index.json, que la carte reçoit d'un coup par
+pyscript.neon_media_library (return_response). Il reste hors de /config/www, servi sans connexion.
 Il régénère aussi la liste des préréglages d'égaliseur (eq/index.json) : HTTP ne liste pas un dossier.
 
 Format (v1) : {"v":1, "root": id media-source de ROOT_DIR, "generated": ISO, "count": n,
@@ -17,15 +17,17 @@ l'identifiant que media_source/browse_media donnerait, la carte le signe à la l
 Pas de tags ID3 ici : lire 20 000 fichiers sur un partage réseau chaque nuit coûterait cher.
 """
 
-import gzip
 import json
 import os
 import re
+import threading
 import time
 
 ROOT_DIR = "/media"
 ROOT_ID = "media-source://media_source/local"
-OUT = "/config/www/neon-media-card/index.json"
+OUT = "/config/neon_media_index.json"
+# Jusqu'à la 0.25, l'index était écrit ici, lisible sans connexion : supprimé au démarrage et à chaque passage.
+OLD_PUBLIC = ("/config/www/neon-media-card/index.json", "/config/www/neon-media-card/index.json.gz")
 EQ_DIR = "/config/www/neon-media-card/eq"
 
 AUDIO_EXT = {".mp3", ".flac", ".ogg", ".oga", ".opus", ".m4a", ".aac", ".wav", ".webm"}
@@ -44,11 +46,30 @@ JUNK_DIR = re.compile(r"^(\$RECYCLE\.BIN|System Volume Information|@eaDir|#recyc
 
 
 @pyscript_executor
+def _drop_public():
+    left = []
+    for p in OLD_PUBLIC:
+        try:
+            os.remove(p)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            left.append(f"{p} : {e}")
+    return left
+
+
+@pyscript_executor
+def _read_index():
+    with open(OUT, encoding="utf-8") as f:
+        return json.load(f)
+
+
+@pyscript_executor
 def _build_index():
     # Fonction native (thread) : open() et os.* y sont permis, et ce helper doit y vivre,
     # une fonction pyscript ordinaire n'étant pas appelable depuis ce thread.
     def _atomic(path, data, mode="w"):
-        tmp = path + ".tmp"
+        tmp = f"{path}.{threading.get_ident()}.tmp"  # deux passages peuvent se croiser (nuit, appui long)
         with open(tmp, mode, **({} if "b" in mode else {"encoding": "utf-8"})) as f:
             f.write(data)
         os.replace(tmp, path)
@@ -110,9 +131,6 @@ def _build_index():
         "img": imgs,
     }
     raw = json.dumps(doc, ensure_ascii=False, separators=(",", ":"))
-    os.makedirs(os.path.dirname(OUT), exist_ok=True)
-    # .gz d'abord : HA sert le .gz s'il existe, il ne doit jamais être plus vieux que le .json.
-    _atomic(OUT + ".gz", gzip.compress(raw.encode("utf-8"), 6), "wb")
     _atomic(OUT, raw)
 
     feq = 0
@@ -124,7 +142,13 @@ def _build_index():
             "errors": errors, "bytes": len(raw), "seconds": round(time.time() - t0, 1)}
 
 
+async def _clean():
+    for e in await _drop_public():
+        log.error(f"neon_media_index : ancien index public non supprimé, à effacer à la main : {e}")
+
+
 async def _run(origin):
+    await _clean()
     try:
         r = await _build_index()
     except Exception as e:
@@ -145,6 +169,7 @@ async def neon_media_index_nightly():
 
 @time_trigger("startup")
 def neon_media_index_startup():
+    _clean()
     # Laisser le partage réseau se monter avant de parcourir /media.
     task.sleep(120)
     _run("démarrage")
@@ -154,3 +179,18 @@ def neon_media_index_startup():
 async def neon_media_index():
     """Régénère l'index de la bibliothèque et la liste des préréglages .feq de neon-media-card."""
     await _run("service")
+
+
+@service(supports_response="only")
+def neon_media_library():
+    """yaml
+name: Neon Media, bibliothèque
+description: Renvoie l'index de la bibliothèque musicale, régénéré par neon_media_index.
+"""
+    try:
+        return _read_index()
+    except FileNotFoundError:
+        return {"error": "index absent"}  # premier passage pas encore terminé
+    except Exception as e:
+        log.warning(f"neon_media_library : {e}")
+        return {"error": "index illisible"}

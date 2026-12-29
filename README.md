@@ -96,7 +96,6 @@ The card is wide by design (a car stereo is about 2:1). It fits best in a full-w
 | `outputs` | list | — | `media_player` entities offered on the Outputs page |
 | `media_folder` | string | `media-source://media_source/local` | Root of the MP3 source |
 | `dlna_folder` | string | `media-source://dlna_dms` | Root of the DLNA source |
-| `index_url` | string | `/local/neon-media-card/index.json` | Library index written by the index script. The default matches where the script writes it, with HACS or a manual install |
 | `eq_folder` | string | `/local/neon-media-card/eq/` | Folder of `.feq` presets, listed by an `index.json` written by the index script |
 | `theme` | string | `graphite` | Faceplate: `graphite`, `anthracite`, `silver`, `black` |
 | `font` | string | `system` | Screen font: `system`, `orbitron`, `exo2`, `saira`, `oxanium`, `jura`, `sharetechmono` |
@@ -111,7 +110,7 @@ The card is wide by design (a car stereo is about 2:1). It fits best in a full-w
 | `tiles_hide` | number | `15` | Fold the tiles after this many seconds without a gesture (`0` = never) |
 | `crossfade` | number | `4` | Crossfade between tracks, in seconds (`0` = cut) |
 | `sleep_after` | number | `5` | Minutes without playback or gesture before the screen falls asleep: the visuals stop and a dim clock stays (`0` = never). Any touch, key or wheel wakes it, and starting playback wakes it too |
-| `news_url` | string | | Address of an RSS or Atom feed. While the screen is asleep, its headlines replace the clock, with the article photo behind them. Needs `neon_media_news.py` (see below); without it, or if the feed cannot be read, the clock stays. Clicking a headline opens the article; a click anywhere else, or a key, wakes the screen, and a passing mouse does not. When the page loads, the headlines come first even if something is already playing on Spotify or another player, until your first gesture on the card |
+| `news_url` | string | | Address of an RSS or Atom feed. While the screen is asleep, its headlines replace the clock, with the article photo behind them. Needs `neon_media_news.py`, and the address must be listed in its `news_feeds` (see below); without it, or if the feed cannot be read, the clock stays. Clicking a headline opens the article; a click anywhere else, or a key, wakes the screen, and a passing mouse does not. When the page loads, the headlines come first even if something is already playing on Spotify or another player, until your first gesture on the card |
 | `news_photo` | number | `45` | Photo brightness, in % (0 to 100) |
 | `news_veil` | number | `80` | Dark veil under the text, in % (0 to 100) |
 | `news_blur` | number | `0` | Photo blur (0 to 3) |
@@ -134,10 +133,36 @@ The card works on its own. Four [pyscript](https://github.com/custom-components/
 
 | Script | Service | What it adds |
 |---|---|---|
-| `neon_media_index.py` | `pyscript.neon_media_index` | Walks `/media` on the server every night (and at start-up) and writes `www/neon-media-card/index.json`, gzipped. Without it, the browser can only list one folder at a time, which caps the MP3 source at about 80 folders and 1,000 tracks. It also writes the list of `.feq` presets in `www/neon-media-card/eq/`. |
+| `neon_media_index.py` | `pyscript.neon_media_index` | Walks `/media` on the server every night (and at start-up) and stores the index in `config/neon_media_index.json`, outside the public `www` folder. The card receives it through a second service, `pyscript.neon_media_library`, which needs a signed-in user. Without it, the browser can only list one folder at a time, which caps the MP3 source at about 80 folders and 1,000 tracks. It also writes the list of `.feq` presets in `www/neon-media-card/eq/`. |
 | `neon_media_playlists.py` | `pyscript.neon_media_playlists` | Stores the playlists and the radio favourites in `config/neon_media_playlists.json`, shared by every device. A device writing over a list changed elsewhere gets the newer version instead of overwriting it. Without it, there are no saved playlists, only the play queue, and each browser keeps its own radio favourites. |
-| `neon_media_cover.py` | `pyscript.neon_media_cover` | Last-resort cover art from Discogs, for tracks with no embedded or folder image. It needs the [Discogs integration](https://www.home-assistant.io/integrations/discogs/) and uses its token, server-side only; without it, the script does nothing and the card keeps its default cover. Results are cached in `config/neon_media_covers.json`. |
-| `neon_media_news.py` | `pyscript.neon_media_news` | Reads the RSS or Atom feed set in `news_url`, which a browser is not allowed to fetch from another site, and returns its 10 latest articles. Each feed is read at most once every 15 minutes. The photos are loaded by the browser, straight from the news site. |
+| `neon_media_cover.py` | `pyscript.neon_media_cover` | Last-resort cover art from Discogs, for tracks with no embedded or folder image. It needs your own Discogs token, set as `discogs_token` (see below) and used server-side only; without it, the script does nothing and the card keeps its default cover. Results are cached in `config/neon_media_covers.json`. |
+| `neon_media_news.py` | `pyscript.neon_media_news` | Reads the RSS or Atom feed set in `news_url`, which a browser is not allowed to fetch from another site, and returns its 10 latest articles. Only the addresses listed in `news_feeds` (see below) are fetched; any other address is refused, including after a redirect. Each feed is read at most once every 15 minutes. The photos are loaded by the browser, straight from the news site. |
+
+### Settings of the cover and headlines scripts
+
+Both read their settings from the pyscript section of `configuration.yaml`:
+
+```yaml
+pyscript:
+  apps:
+    neon_media:
+      discogs_token: !secret discogs_token   # neon_media_cover.py
+      news_feeds:                            # neon_media_news.py
+        - https://blabbermouth.net/feed
+```
+
+- `discogs_token`: a personal access token, created on Discogs under [Settings > Developers](https://www.discogs.com/settings/developers). Keep the value itself in `secrets.yaml`.
+- `news_feeds`: the only addresses the script may fetch, written exactly as in `news_url`. If a feed redirects, list the final address too; a refused redirect is written to the Home Assistant log with its target.
+
+Call the `pyscript.reload` action (or restart Home Assistant) after a change.
+
+### Upgrading to 0.26
+
+HACS updates the card, not the scripts: copy the ones you use again to `config/pyscript/`, then:
+
+1. **Covers**: add `discogs_token` as shown above. The script no longer reads the token of the Discogs integration.
+2. **Headlines**: add your feed to `news_feeds`. Until then, the clock stays.
+3. **Library index**: the list of your files used to be written to `config/www/neon-media-card/index.json`, which anyone who could reach your Home Assistant could download. The new script deletes that file and its `.gz` copy when it starts. If you no longer use the script, delete both files yourself. The `index_url` option is gone; remove it from your card if you had set it.
 
 ## ❓ FAQ
 

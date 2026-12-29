@@ -1,11 +1,11 @@
 // neon-media-card : façade d'autoradio double DIN, écran WebGL (aurore + spectre LED) sous du verre HTML.
 // Sources : dossier de médias HA et DLNA lus par le navigateur (vrai spectre via AnalyserNode),
 // Spotify piloté par son media_player (le son sort ailleurs : spectre simulé).
-const VERSION = "0.25.2";
+const VERSION = "0.26.0";
 const TAG = "neon-media-card";
 const OLD_TAG = "autoradio-card"; // nom jusqu'à la 0.16 : alias du type et reprise des réglages par appareil
 const MODULE_URL = new URL(import.meta.url);
-// HACS sert le module depuis /hacsfiles/, mais pyscript écrit index.json et eq/ dans www/neon-media-card (/local/).
+// HACS sert le module depuis /hacsfiles/, mais les préréglages eq/ sont dans www/neon-media-card (/local/).
 const DATA_BASE = MODULE_URL.pathname.startsWith("/hacsfiles/") ? "/local/neon-media-card/" : new URL(".", MODULE_URL).pathname;
 // Les clés localStorage dérivent de TAG : celles de l'ancien nom sont recopiées une fois.
 try {
@@ -317,7 +317,6 @@ const EN = {
   "Lecteurs proposés dans Sorties (vide = aucun)": "Players offered in Outputs (empty = none)",
   "Dossier MP3 (media-source)": "MP3 folder (media-source)",
   "Dossier DLNA (media-source)": "DLNA folder (media-source)",
-  "Index de la bibliothèque (URL, généré par pyscript)": "Library index (URL, built by pyscript)",
   "Police de l'écran": "Display font",
   "Couleurs du thème Home Assistant (remplacent les teintes)": "Home Assistant theme colors (replace the hues)",
   "Halo de la courbe": "Curve glow",
@@ -339,6 +338,7 @@ const EN = {
   "Veille": "Sleep screen", "Titres (flux RSS)": "Headlines (RSS feed)", "l'heure seule": "clock only", "lecture du flux…": "reading the feed…", "flux illisible : ": "unreadable feed: ",
   "script neon_media_news absent de Home Assistant": "neon_media_news script missing in Home Assistant", "adresse du flux, vide = l'heure seule": "feed address, empty = clock only",
   "adresse invalide": "invalid address", "flux trop gros": "feed too large", "ce n'est pas un flux RSS": "not an RSS feed", "flux sans article": "no article in the feed", "flux vide": "empty feed",
+  "flux absent de news_feeds (configuration pyscript)": "feed not listed in news_feeds (pyscript configuration)", "redirection vers une adresse absente de news_feeds": "redirect to an address not listed in news_feeds",
   "Dossier des préréglages .feq (URL, avec index.json)": "Folder of .feq presets (URL, with index.json)",
   "Seconde teinte (mélangée à la première)": "Second hue (blended with the first)",
   "Éclat des couleurs (0 = pastel d'origine, 1 = couleur pure)": "Color vividness (0 = original pastel, 1 = pure color)",
@@ -1130,7 +1130,6 @@ class NeonMediaCard extends HTMLElement {
     for (const k of VISU_ED) c.visu[k] = clamp(num(config["visu_" + k], VISU[k]), RANGES["visu_" + k][0], RANGES["visu_" + k][1]);
     // seconde teinte non réglée : elle suit la teinte (écart historique de 55°)
     if (!Number.isFinite(+config.hue2) || config.hue2 === null || config.hue2 === "") c.hue2 = (c.hue + 55) % 360;
-    c.index_url = typeof config.index_url === "string" && config.index_url.trim() ? config.index_url.trim() : DATA_BASE + "index.json";
     c.news_url = typeof config.news_url === "string" ? config.news_url.trim() : "";
     const outs = Array.isArray(config.outputs) ? config.outputs : typeof config.outputs === "string" ? [config.outputs] : [];
     c.outputs = outs.filter((e) => typeof e === "string" && e.startsWith("media_player.")).map((e) => e.trim());
@@ -1140,7 +1139,7 @@ class NeonMediaCard extends HTMLElement {
     c.palette_ha = config.palette_ha === true || Number(config.palette_ha) === 1;
     const prev = this._cfg;
     this._cfg = c;
-    if (prev && (prev.media_folder !== c.media_folder || prev.dlna_folder !== c.dlna_folder || prev.index_url !== c.index_url)) { this.S.libs = {}; this._idxP = null; }
+    if (prev && (prev.media_folder !== c.media_folder || prev.dlna_folder !== c.dlna_folder)) { this.S.libs = {}; this._idxP = null; }
     if (prev && prev.eq_folder !== c.eq_folder) this._feqP = this._feq = null;
     if (prev && prev.news_url !== c.news_url) this._nwEdit = true;
     if (this._built) { this._applyLook(); this._idleArm(); }
@@ -1670,13 +1669,17 @@ class NeonMediaCard extends HTMLElement {
         S.libs[id] = { title, tracks: tracks.slice(0, 1000), truncated: truncated || todo.length > 0 || tracks.length > 1000 };
   }
 
-  /* ── index de la bibliothèque (pyscript neon_media_index : index.json, servi gzip par HA) ── */
+  /* ── index de la bibliothèque (construit par pyscript.neon_media_index, reçu par pyscript.neon_media_library) ── */
   _index(force) {
     if (force) this._idxP = null;
-    return (this._idxP ||= fetch(this._cfg.index_url, { cache: force ? "reload" : "no-cache" })
-      .then((r) => (r.ok ? r.json() : null))
+    if (!this._hass?.services?.pyscript?.neon_media_library) return Promise.resolve(null);
+    if (this._idxP) return this._idxP;
+    const p = this._hass.callWS({ type: "call_service", domain: "pyscript", service: "neon_media_library", service_data: {}, return_response: true })
+      .then((r) => r?.response)
       .then((j) => (j && j.v === 1 && typeof j.root === "string" && Array.isArray(j.dirs) && Array.isArray(j.t) ? j : null))
-      .catch(() => null));
+      .catch(() => null)
+      .then((j) => { if (!j && this._idxP === p) this._idxP = null; return j; }); // un échec n'est pas gardé
+    return (this._idxP = p);
   }
 
   // null si l'index manque ou ne couvre pas ce dossier : l'appelant retombe sur le parcours.
@@ -4489,7 +4492,6 @@ const LABELS = {
   outputs: "Lecteurs proposés dans Sorties (vide = aucun)",
   media_folder: "Dossier MP3 (media-source)",
   dlna_folder: "Dossier DLNA (media-source)",
-  index_url: "Index de la bibliothèque (URL, généré par pyscript)",
   theme: "Thème",
   font: "Police de l'écran",
   palette_ha: "Couleurs du thème Home Assistant (remplacent les teintes)",
@@ -4533,8 +4535,7 @@ class NeonMediaCardEditor extends HTMLElement {
       { type: "expandable", name: "lib", flatten: true, title: tx("Bibliothèque"), schema: [
         { name: "album_entity", selector: { entity: { domain: "sensor" } } },
         { name: "media_folder", selector: { text: {} } },
-        { name: "dlna_folder", selector: { text: {} } },
-        { name: "index_url", selector: { text: {} } }] },
+        { name: "dlna_folder", selector: { text: {} } }] },
       { type: "expandable", name: "look", flatten: true, title: tx("Aspect"), schema: [
         { name: "font", selector: { select: { mode: "dropdown", options: FONTS.map((f) => ({ value: f[0], label: tx(f[1]) })) } } },
         { name: "palette_ha", selector: { boolean: {} } },

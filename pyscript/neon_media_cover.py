@@ -3,19 +3,17 @@ Pochette de secours pour custom:neon-media-card, cherchée sur Discogs.
 
 La carte appelle pyscript.neon_media_cover(artist, album, title) avec return_response
 quand un titre n'a ni image intégrée (APIC/PICTURE) ni image de dossier.
-Le jeton est celui de l'intégration Discogs de HA, relu dans core.config_entries :
-il reste côté serveur, la carte ne le voit jamais.
+Le jeton Discogs personnel vient de la configuration pyscript ; il reste côté serveur, la carte ne le voit jamais :
+  pyscript:
+    apps:
+      neon_media:
+        discogs_token: !secret discogs_token
 
 Cache disque (COVERS) : une pochette trouvée y reste ; pour en corriger une, retirer sa clé
 « artiste|album » du fichier. Un échec est retenu RETRY_MISS secondes, pour ne pas
 reposer la même question à chaque titre de l'album (Discogs : 60 requêtes/min).
 """
 
-import json
-import os
-import time
-
-ENTRIES = "/config/.storage/core.config_entries"
 COVERS = "/config/neon_media_covers.json"
 UA = "HomeAssistant-neon-media-card/1.0"
 TIMEOUT = 10
@@ -25,7 +23,7 @@ _gap = {"last": 0}
 
 
 @pyscript_executor
-def _lookup(artist, album, title, gap):
+def _lookup(artist, album, title, token, gap):
     import json
     import os
     import threading
@@ -43,9 +41,7 @@ def _lookup(artist, album, title, gap):
     if hit and (hit.get("url") or time.time() - hit.get("t", 0) < RETRY_MISS):
         return {"url": hit.get("url", ""), "cached": True}
 
-    with open(ENTRIES, encoding="utf-8") as f:
-        token = next((e["data"].get("token") for e in json.load(f)["data"]["entries"] if e["domain"] == "discogs"), None)
-    # Sans intégration Discogs : pas de jeton, donc pas de pochette, sans rien journaliser à chaque titre.
+    # Sans jeton configuré : pas de pochette, sans rien journaliser à chaque titre.
     if not token:
         return {"url": ""}
 
@@ -103,7 +99,7 @@ def _lookup(artist, album, title, gap):
 def neon_media_cover(artist="", album="", title=""):
     """yaml
 name: Neon Media, pochette Discogs
-description: Cherche la pochette d'un album sur Discogs (jeton de l'intégration Discogs), avec cache.
+description: Cherche la pochette d'un album sur Discogs (jeton de la configuration pyscript), avec cache.
 fields:
   artist: {description: Artiste, example: IAMX, required: true, selector: {text: {}}}
   album: {description: Album (sinon on cherche par titre), example: Alive In New Light, selector: {text: {}}}
@@ -112,7 +108,8 @@ fields:
     if not artist or not (album or title):
         return {"url": ""}
     try:
-        return _lookup(artist, album, title, _gap)
+        app = (pyscript.config.get("apps") or {}).get("neon_media") or {}
+        return _lookup(artist, album, title, str(app.get("discogs_token") or "").strip(), _gap)
     except Exception as e:
         log.warning(f"neon_media_cover {artist!r} / {album or title!r} : {e}")
         return {"url": "", "error": str(e)[:200]}

@@ -3,6 +3,13 @@ Titres d'un flux RSS pour la veille de custom:neon-media-card.
 
 La carte appelle pyscript.neon_media_news(url) avec return_response : un navigateur ne peut pas
 lire un flux d'un autre site (CORS), HA le lit pour lui. Les photos, elles, sont chargées par le navigateur.
+Seules les adresses listées par l'administrateur sont lues, redirections comprises : sans cette liste,
+n'importe quel utilisateur connecté ferait ouvrir au serveur une adresse du réseau local.
+  pyscript:
+    apps:
+      neon_media:
+        news_feeds:
+          - https://blabbermouth.net/feed
 Lecture gardée TTL secondes par adresse ; un échec est retenu RETRY secondes, et la dernière bonne
 liste ressert pendant STALE secondes si le site ne répond plus.
 """
@@ -19,7 +26,7 @@ _feeds = {}
 
 
 @pyscript_executor
-def _read(url):
+def _read(url, allowed):
     import html
     import re
     import urllib.parse
@@ -29,7 +36,15 @@ def _read(url):
     from email.utils import parsedate_to_datetime
 
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml, */*;q=0.5"})
-    with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+
+    class Listed(urllib.request.HTTPRedirectHandler):
+        # Appelé avant d'ouvrir la nouvelle adresse : une cible non listée n'est jamais contactée.
+        def redirect_request(self, rq, fp, code, msg, headers, newurl):
+            if newurl not in allowed:
+                raise PermissionError(newurl)
+            return super().redirect_request(rq, fp, code, msg, headers, newurl)
+
+    with urllib.request.build_opener(Listed).open(req, timeout=TIMEOUT) as r:
         raw = r.read(MAX_BYTES + 1)
         base = r.geturl()
     if len(raw) > MAX_BYTES:
@@ -118,11 +133,17 @@ def _read(url):
     return {"source": src[:60], "items": items[:MAX_ITEMS]}
 
 
+def _allowed():
+    raw = ((pyscript.config.get("apps") or {}).get("neon_media") or {}).get("news_feeds") or []
+    urls = [str(u).strip() for u in (raw if isinstance(raw, list) else [raw])]
+    return [u for u in urls if u.startswith(("http://", "https://"))]
+
+
 @service(supports_response="only")
 def neon_media_news(url=""):
     """yaml
 name: Neon Media, titres d'un flux RSS
-description: Lit un flux RSS ou Atom et renvoie ses 10 articles les plus récents (titre, photo, lien, date), avec cache.
+description: Lit un flux RSS ou Atom listé dans news_feeds (configuration pyscript) et renvoie ses 10 articles les plus récents (titre, photo, lien, date), avec cache.
 fields:
   url: {description: Adresse du flux, example: "https://blabbermouth.net/feed", required: true, selector: {text: {}}}
 """
@@ -131,18 +152,24 @@ fields:
     url = str(url or "").strip()
     if not url.startswith(("http://", "https://")) or len(url) > 500:
         return {"items": [], "error": "adresse invalide"}
+    allowed = _allowed()
+    if url not in allowed:
+        return {"items": [], "error": "flux absent de news_feeds (configuration pyscript)"}
     now = time.time()
     c = _feeds.get(url)
     if c and now < c["next"]:
         return c["res"]
     try:
-        res = _read(url)
+        res = _read(url, allowed)
         good = now
         nxt = now + TTL
     except Exception as e:
-        log.warning(f"neon_media_news {url!r} : {e}")
+        # L'adresse visée par une redirection refusée ne va qu'au journal : elle peut révéler un hôte interne.
+        moved = isinstance(e, PermissionError)
+        log.warning(f"neon_media_news {url!r} : " + (f"redirection vers {e}, absente de news_feeds" if moved else str(e)))
+        err = "redirection vers une adresse absente de news_feeds" if moved else str(e)[:200]
         good = c["good"] if c else 0
-        res = c["res"] if c and c["res"]["items"] and now - good < STALE else {"items": [], "error": str(e)[:200]}
+        res = c["res"] if c and c["res"]["items"] and now - good < STALE else {"items": [], "error": err}
         nxt = now + RETRY
     if url not in _feeds and len(_feeds) >= MAX_URLS:
         _feeds.pop(next(iter(_feeds)))
