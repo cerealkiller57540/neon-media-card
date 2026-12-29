@@ -4,7 +4,7 @@
 
 **A neon music player card for Home Assistant, built like a double-DIN car stereo: your local music library, DLNA and Spotify behind one faceplate, with a WebGL spectrum and a 10-band equalizer.**
 
-[![HACS Custom][hacs-badge]][hacs-url]
+[![HACS Default][hacs-badge]][hacs-url]
 [![Release][release-badge]][release-url]
 [![Validate][validate-badge]][validate-url]
 [![License: MIT][license-badge]][license-url]
@@ -223,7 +223,7 @@ If you enjoy these cards, please consider donating to **Quatre Pattes**, an anim
 
 [MIT License][license-url]
 
-[hacs-badge]: https://img.shields.io/badge/HACS-Custom-orange.svg?style=for-the-badge
+[hacs-badge]: https://img.shields.io/badge/HACS-Default-41BDF5.svg?style=for-the-badge
 [hacs-url]: https://hacs.xyz
 [release-badge]: https://img.shields.io/github/v/release/cerealkiller57540/neon-media-card?style=for-the-badge
 [release-url]: https://github.com/cerealkiller57540/neon-media-card/releases
