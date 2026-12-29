@@ -26,6 +26,7 @@ _gap = {"last": 0}
 def _lookup(artist, album, title, token, gap):
     import json
     import os
+    import re
     import threading
     import time
     import urllib.parse
@@ -52,7 +53,13 @@ def _lookup(artist, album, title, token, gap):
     # (« Artiste - Album ») doit contenir l'album cherché, ou l'artiste à défaut d'album.
     must = norm(album or artist)
 
-    def search(params):
+    # Les tags ajoutent des mentions d'édition ou de disque (« (Australian) », « [Deluxe Edition] »,
+    # « - Disc 2 ») absentes des titres Discogs : elles font échouer la recherche exacte.
+    plain = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", album or "")
+    plain = re.sub(r"[\s\-,:]+(cd|dis[ck])\s*\d+\b.*$", " ", plain, flags=re.I)
+    plain = re.sub(r"\s+", " ", plain).strip(" -,:")
+
+    def search(params, must):
         wait = MIN_GAP - (time.time() - gap["last"])
         if wait > 0:
             time.sleep(wait)
@@ -63,21 +70,29 @@ def _lookup(artist, album, title, token, gap):
             headers={"Authorization": "Discogs token=" + token, "User-Agent": UA})
         with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
             res = json.load(r).get("results", [])
+        found = ""
         for x in res:
             u = x.get("cover_image") or ""
-            if u and "spacer.gif" not in u and must in norm(x.get("title", "")):
-                return u
-        return ""
+            name = x.get("title", "")
+            if u and "spacer.gif" not in u and must in norm(name):
+                # Titre identique préféré : un nom court (« Live ») est contenu dans beaucoup d'autres.
+                if norm(name.split(" - ", 1)[-1]) == must:
+                    return u
+                found = found or u
+        return found
 
     # master = pochette de référence de l'album ; release en repli (pressages sans master)
     if album:
-        tries = [{"type": "master", "artist": artist, "release_title": album},
-                 {"type": "release", "artist": artist, "release_title": album}]
+        names = [album]
+        if norm(plain) and norm(plain) != must:
+            names.append(plain)
+        tries = [({"type": kind, "artist": artist, "release_title": n}, norm(n))
+                 for n in names for kind in ("master", "release")]
     else:
-        tries = [{"type": "release", "artist": artist, "track": title}]
+        tries = [({"type": "release", "artist": artist, "track": title}, must)]
     url = ""
-    for p in tries:
-        url = search(p)
+    for p, m in tries:
+        url = search(p, m)
         if url:
             break
 
