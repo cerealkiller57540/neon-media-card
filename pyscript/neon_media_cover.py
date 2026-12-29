@@ -81,13 +81,15 @@ def _lookup(artist, album, title, token, gap):
                 found = found or u
         return found
 
-    # master = pochette de référence de l'album ; release en repli (pressages sans master)
+    # master = pochette de référence ; format Album d'abord, sinon un 45 tours du même nom peut
+    # sortir en tête (photo de l'étiquette) ; release en repli (pressages sans master)
     if album:
         names = [album]
         if norm(plain) and norm(plain) != must:
             names.append(plain)
-        tries = [({"type": kind, "artist": artist, "release_title": n}, norm(n))
-                 for n in names for kind in ("master", "release")]
+        kinds = ({"type": "master", "format": "Album"}, {"type": "master"}, {"type": "release"})
+        tries = [({**kind, "artist": artist, "release_title": n}, norm(n))
+                 for n in names for kind in kinds]
     else:
         tries = [({"type": "release", "artist": artist, "track": title}, must)]
     url = ""
