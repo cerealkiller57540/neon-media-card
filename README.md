@@ -60,8 +60,8 @@ The card plays your files **in the browser itself**, through Web Audio: the equa
 
 ### HACS (recommended)
 
-1. Click the **Open in HACS** button above, or add this repository as a custom repository in HACS (category **Dashboard**): `https://github.com/cerealkiller57540/neon-media-card`.
-2. Download **Neon Media Card**.
+1. In HACS, search for **Neon Media Card** and open it (or click the **Open in HACS** button above).
+2. Click **Download**.
 3. Reload your browser.
 
 HACS registers one resource, `neon-media-card.js`. The faceplates, fonts and helper modules next to it are loaded by the card itself. The card type is `custom:neon-media-card`. Until version 0.16 the card was called *Autoradio Card* (`custom:autoradio-card`): that type still works, so existing dashboards need no change.
