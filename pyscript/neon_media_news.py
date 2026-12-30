@@ -3,6 +3,7 @@ Titres d'un flux RSS pour la veille de custom:neon-media-card.
 
 La carte appelle pyscript.neon_media_news(url) avec return_response : un navigateur ne peut pas
 lire un flux d'un autre site (CORS), HA le lit pour lui. Les photos, elles, sont chargées par le navigateur.
+Plusieurs adresses séparées par un espace = flux mélangés, un article de chaque site à tour de rôle.
 Seules les adresses listées par l'administrateur sont lues, redirections comprises : sans cette liste,
 n'importe quel utilisateur connecté ferait ouvrir au serveur une adresse du réseau local.
   pyscript:
@@ -21,6 +22,10 @@ RETRY = 120
 STALE = 6 * 3600
 MAX_BYTES = 3_000_000
 MAX_ITEMS = 10
+MAX_FEEDS = 5  # flux mélangés dans une même demande
+MAX_MIX = 20  # articles rendus quand plusieurs flux sont mélangés
+SAME = 3  # mots en commun à partir desquels deux sites parlent de la même info
+SAME_AGE = 4 * 86400
 MAX_URLS = 8
 _feeds = {}
 
@@ -128,9 +133,53 @@ def _read(url, allowed):
     # « SITE.NET RSS Feed » -> « Site » : le nom s'affiche sous chaque titre
     src = re.sub(r"[\s|:-]*(\b(rss|atom)\b)?\s*\bfeed$", "", plain(text(chan, "title")), flags=re.I).strip()
     src = re.sub(r"\.(com|net|org|fr|co\.uk)$", "", src, flags=re.I)
+    if src.lower() in ("", "news", "latest news", "music news", "blog", "home"):  # flux d'une rubrique : le nom du site vient de l'adresse
+        src = (urllib.parse.urlparse(base).hostname or "").removeprefix("www.").split(".")[0].capitalize()
     if src.isupper() and len(src) > 5:
         src = src.capitalize()
     return {"source": src[:60], "items": items[:MAX_ITEMS]}
+
+
+# Mots trop courants dans les titres musicaux pour prouver que deux sites parlent de la même info.
+COMMON = set("""
+the and for with from their they his her its our your are was has have had not don will who what why how when where all new out
+about into over after before says said share shares shared reveal reveals announce announces announced release releases released
+watch video videos music album albums song songs single tour tours band bands metal rock metalcore deathcore hardcore thrash live
+show shows festival fest north american america europe european year years anniversary best top feat first last next more drummer
+guitarist singer vocalist bassist frontman member members stream streaming play plays
+les des une aux avec pour par sur dans est sont ont son ses leur leurs qui que quoi quand comment pourquoi plus pas nouveau nouvel
+nouvelle groupe groupes titre clip tournée concert concerts ans cette ces été être batteur guitariste chanteur chanteuse bassiste
+ancien ancienne membre membres annonce dévoile sort sortie premier première
+""".split())
+
+
+@pyscript_compile
+def _words(title):
+    import re
+
+    # les nombres seuls (années, montants) ne désignent personne
+    return {w for w in re.findall(r"[^\W_]{3,}", title.lower()) if w not in COMMON and not w.isdigit()}
+
+
+@pyscript_compile
+def _mix(lists):
+    """Un article de chaque flux à tour de rôle : trié par date seule, le site le plus bavard cacherait les autres."""
+    out, seen = [], []
+    queues = [list(q) for q in lists]
+    while len(out) < MAX_MIX and any(queues):
+        turn = []
+        for n, q in enumerate(queues):
+            while q:
+                it = q.pop(0)
+                w = _words(it["title"])
+                if any(m != n and len(w & v) >= SAME and abs(it["date"] - d) < SAME_AGE for m, v, d in seen):
+                    continue
+                seen.append((n, w, it["date"]))
+                turn.append(it)
+                break
+        turn.sort(key=lambda x: -x["date"])
+        out += turn
+    return out[:MAX_MIX]
 
 
 def _allowed():
@@ -143,13 +192,30 @@ def _allowed():
 def neon_media_news(url=""):
     """yaml
 name: Neon Media, titres d'un flux RSS
-description: Lit un flux RSS ou Atom listé dans news_feeds (configuration pyscript) et renvoie ses 10 articles les plus récents (titre, photo, lien, date), avec cache.
+description: Lit un flux RSS ou Atom listé dans news_feeds (configuration pyscript) et renvoie ses 10 articles les plus récents (titre, photo, lien, date, site), avec cache. Plusieurs adresses séparées par un espace (5 au plus) = un article de chaque site à tour de rôle, 20 au plus, sans les infos en double.
 fields:
-  url: {description: Adresse du flux, example: "https://blabbermouth.net/feed", required: true, selector: {text: {}}}
+  url: {description: "Adresse du flux, ou plusieurs séparées par un espace", example: "https://blabbermouth.net/feed", required: true, selector: {text: {}}}
 """
+    urls = list(dict.fromkeys(str(url or "").split()))[:MAX_FEEDS]
+    if not urls:
+        return {"items": [], "error": "adresse invalide"}
+    if len(urls) == 1:
+        return _feed(urls[0])
+    # En parallèle : la carte n'attend que 15 s au chargement, et un site muet en prend 10 à lui seul.
+    tasks = [task.create(_feed, u) for u in urls]
+    task.wait(tasks)
+    res = [t.result() for t in tasks]
+    good = [r for r in res if r["items"]]
+    if not good:
+        return {"items": [], "error": res[0].get("error") or "flux vide"}
+    # copie de chaque article : les originaux restent dans le cache
+    items = _mix([[{**it, "source": r["source"]} for it in r["items"]] for r in good])
+    return {"source": ", ".join([r["source"] for r in good])[:120], "items": items}
+
+
+def _feed(url):
     import time
 
-    url = str(url or "").strip()
     if not url.startswith(("http://", "https://")) or len(url) > 500:
         return {"items": [], "error": "adresse invalide"}
     allowed = _allowed()

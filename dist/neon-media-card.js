@@ -1,7 +1,7 @@
 // neon-media-card : façade d'autoradio double DIN, écran WebGL (aurore + spectre LED) sous du verre HTML.
 // Sources : dossier de médias HA et DLNA lus par le navigateur (vrai spectre via AnalyserNode),
 // Spotify piloté par son media_player (le son sort ailleurs : spectre simulé).
-const VERSION = "0.26.0";
+const VERSION = "0.27.0";
 const TAG = "neon-media-card";
 const OLD_TAG = "autoradio-card"; // nom jusqu'à la 0.16 : alias du type et reprise des réglages par appareil
 const MODULE_URL = new URL(import.meta.url);
@@ -328,7 +328,7 @@ const EN = {
   "Replier les tuiles après (s sans geste, 0 = jamais)": "Collapse tiles after (s without touch, 0 = never)",
   "Éteindre l'écran après (min sans lecture ni geste, 0 = jamais)": "Turn the screen off after (min without playback or touch, 0 = never)",
   "Titres en veille (flux RSS)": "Headlines while asleep (RSS feed)",
-  "Flux RSS (URL, vide = l'heure seule)": "RSS feed (URL, empty = clock only)",
+  "Flux RSS (URL, espace entre deux, vide = l'heure seule)": "RSS feeds (URL, space between, empty = clock only)",
   "Voile sous le titre (%)": "Shade behind the headline (%)",
   "Flou de la photo": "Photo blur",
   "Taille du titre": "Headline size",
@@ -336,7 +336,7 @@ const EN = {
   "Durée d'un titre (s)": "Time per headline (s)",
   "Durée du fondu (s)": "Fade duration (s)",
   "Veille": "Sleep screen", "Titres (flux RSS)": "Headlines (RSS feed)", "l'heure seule": "clock only", "lecture du flux…": "reading the feed…", "flux illisible : ": "unreadable feed: ",
-  "script neon_media_news absent de Home Assistant": "neon_media_news script missing in Home Assistant", "adresse du flux, vide = l'heure seule": "feed address, empty = clock only",
+  "script neon_media_news absent de Home Assistant": "neon_media_news script missing in Home Assistant", "adresses des flux (espace entre deux), vide = l'heure seule": "feed addresses (space between), empty = clock only",
   "adresse invalide": "invalid address", "flux trop gros": "feed too large", "ce n'est pas un flux RSS": "not an RSS feed", "flux sans article": "no article in the feed", "flux vide": "empty feed",
   "flux absent de news_feeds (configuration pyscript)": "feed not listed in news_feeds (pyscript configuration)", "redirection vers une adresse absente de news_feeds": "redirect to an address not listed in news_feeds",
   "Dossier des préréglages .feq (URL, avec index.json)": "Folder of .feq presets (URL, with index.json)",
@@ -1130,7 +1130,7 @@ class NeonMediaCard extends HTMLElement {
     for (const k of VISU_ED) c.visu[k] = clamp(num(config["visu_" + k], VISU[k]), RANGES["visu_" + k][0], RANGES["visu_" + k][1]);
     // seconde teinte non réglée : elle suit la teinte (écart historique de 55°)
     if (!Number.isFinite(+config.hue2) || config.hue2 === null || config.hue2 === "") c.hue2 = (c.hue + 55) % 360;
-    c.news_url = typeof config.news_url === "string" ? config.news_url.trim() : "";
+    c.news_url = typeof config.news_url === "string" ? config.news_url.trim().replace(/\s+/g, " ") : "";
     const outs = Array.isArray(config.outputs) ? config.outputs : typeof config.outputs === "string" ? [config.outputs] : [];
     c.outputs = outs.filter((e) => typeof e === "string" && e.startsWith("media_player.")).map((e) => e.trim());
     c.eq_folder = typeof config.eq_folder === "string" && config.eq_folder.trim() ? config.eq_folder.trim() : DATA_BASE + "eq/";
@@ -1845,7 +1845,7 @@ class NeonMediaCard extends HTMLElement {
     const show = (im) => {
       if (this._nw !== n || n.k !== k) return;
       n.next = Date.now() + every;
-      this._newsShow(it, n.src, im);
+      this._newsShow(it, String(it.source || n.src), im); // flux mélangés : chaque article porte son site
     };
     const load = (l) => {
       const u = l.shift();
@@ -1894,12 +1894,11 @@ class NeonMediaCard extends HTMLElement {
 
   // Champ « Titres (flux RSS) » de la page Réglages : l'adresse est gardée puis essayée tout de suite, le résultat s'affiche sous le nom.
   _newsSet(v) {
-    v = v.trim();
-    if (v && !/^[a-z]+:\/\//i.test(v)) v = "https://" + v;
+    v = v.split(/\s+/).filter(Boolean).map((u) => (/^[a-z]+:\/\//i.test(u) ? u : "https://" + u)).join(" "); // plusieurs adresses = flux mélangés
     const i = this.$(".spg .nwu");
     if (i) i.value = v;
     if (this._nw?.url === v && this._nw.busy && this._cfg.news_url === v) return; // Entrée puis OK, ou sortie du champ puis OK : un seul essai
-    const raw = this._cfgRaw?.news_url, card = typeof raw === "string" ? raw.trim() : "";
+    const raw = this._cfgRaw?.news_url, card = typeof raw === "string" ? raw.trim().replace(/\s+/g, " ") : "";
     this._setPut("news_url", v === card ? undefined : v);
     this._newsNew(v);
     if (v && this._newsSvc()) this._newsAsk(this._nw).then(() => this._newsRow());
@@ -1913,7 +1912,7 @@ class NeonMediaCard extends HTMLElement {
     if (n?.busy) return tx("lecture du flux…");
     if (n?.err) return tx("flux illisible : ") + tx(n.err).slice(0, 90);
     if (n?.items.length) return (n.src ? n.src + " · " : "") + n.items.length + tx(n.items.length > 1 ? " actus" : " actu");
-    try { return new URL(url).hostname; } catch (e) { return tx("adresse invalide"); }
+    try { return url.split(" ").map((u) => new URL(u).hostname).join(", "); } catch (e) { return tx("adresse invalide"); }
   }
 
   // Mise à jour sur place : redessiner la page ferait perdre la saisie en cours, ou le clic qui a fait quitter le champ.
@@ -3251,8 +3250,8 @@ class NeonMediaCard extends HTMLElement {
       '</small></span><span class="setc">' + FONTS.map((f) => '<button class="chip' + (c.font === f[0] ? " on" : "") + '" data-a="setfont" data-o="' + f[0] +
       '" style="font-family:' + esc(fontStack(f)) + '">' + tx(f[1]) + "</button>").join("") + "</span>" + rst("font") + "</div>" + ["glow", "glass", "blur", "aurora", "fond", "text", "tiles_hide", "sleep_after"].map(sl).join("");
     h += '<p class="sph">' + tx("Veille") + '</p><div class="setr' + mod("news_url") + '"><span class="nm">' + tx("Titres (flux RSS)") + "<small>" + esc(this._newsInfo()) +
-      '</small></span><input class="nwu" type="url" inputmode="url" data-k="news_url" maxlength="500" spellcheck="false" autocomplete="off" autocapitalize="off" value="' + esc(c.news_url) +
-      '" placeholder="' + tx("adresse du flux, vide = l'heure seule") + '" aria-label="' + tx("Titres (flux RSS)") + '"><button class="chip" data-a="setnews">OK</button>' + rst("news_url", true) + "</div>";
+      '</small></span><input class="nwu" type="text" inputmode="url" data-k="news_url" maxlength="500" spellcheck="false" autocomplete="off" autocapitalize="off" value="' + esc(c.news_url) +
+      '" placeholder="' + tx("adresses des flux (espace entre deux), vide = l'heure seule") + '" aria-label="' + tx("Titres (flux RSS)") + '"><button class="chip" data-a="setnews">OK</button>' + rst("news_url", true) + "</div>";
     h += '<p class="sph">' + tx("Son") + '</p>' + sl("crossfade");
     const lib = S.libs.mp3;
     h += '<p class="sph">' + tx("Bibliothèque") + '</p>' + btn("setlib", svg(TILES.find((t) => t.id === "mp3").ic), tx("Relire le dossier MP3"),
@@ -4484,7 +4483,7 @@ class NeonMediaCard extends HTMLElement {
 
 /* ── éditeur ── */
 const LABELS = {
-  news_url: "Flux RSS (URL, vide = l'heure seule)", news_photo: "Photo (%)", news_veil: "Voile sous le titre (%)", news_blur: "Flou de la photo",
+  news_url: "Flux RSS (URL, espace entre deux, vide = l'heure seule)", news_photo: "Photo (%)", news_veil: "Voile sous le titre (%)", news_blur: "Flou de la photo",
   news_size: "Taille du titre", news_text: "Luminosité du texte (%)", news_every: "Durée d'un titre (s)", news_fade: "Durée du fondu (s)",
   entity: "Lecteur Spotify (media_player)",
   source: "Appareil à réveiller si Spotify dort (sinon le premier de la liste)",
