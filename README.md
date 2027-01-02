@@ -43,10 +43,14 @@ The card plays your files **in the browser itself**, through Web Audio: the equa
 - **Cover art** from the file tags (ID3 and FLAC), then the folder image, then, optionally, Discogs.
 - **10-band equalizer** on the actual audio: 8 built-in presets, a draggable curve, a live spectrum behind it, and foobar2000 `.feq` presets if you drop some in a folder.
 - **Crossfade** between tracks (0 to 12 s).
+- **Sleep timer**: 15 to 90 minutes, from the Settings page, with the time left shown on the screen. In the browser, the sound fades out over the last 20 seconds. On a player or Spotify, Home Assistant keeps the timer, so it works with the card closed, and the current track finishes first if it has less than 8 minutes left.
+- **Even volume** (off by default): loud and quiet tracks of the media folder are brought to the same loudness, for the sound played in the browser. Your files are never modified.
+- **Dig something out**: one tile plays a random album of your library, one you have never played or not for more than two months.
 - **Playlists** saved in Home Assistant, so every device sees the same lists, plus a sortable play queue and search.
 - **Spotify**: browse your library (playlists, artists, albums, liked songs, podcasts, recently played, top artists and tracks), pick the Spotify Connect device, and play an "album of the day" from any sensor holding a `spotify:` link.
 - **Web radio**: favourites, search, and browsing by country, genre and language, most listened first, through the public [Radio Browser](https://www.radio-browser.info) directory. A live stream has no seek bar and no crossfade, and reconnects by itself after a drop. The favourites start with four Radio France stations; the star adds or removes a station.
 - **Outputs**: this browser (with the audio output device on Chrome and Edge), or any `media_player`. Players with their own queue (Sonos) get the next tracks in advance and keep playing with the card closed; the others are fed track by track.
+- **Works with [Music Assistant](https://www.music-assistant.io/) players**: with the Music Assistant integration of Home Assistant, its players are `media_player` entities, so you can add them to `outputs` and send them your music from the card. Browsing the Music Assistant library from the card is not available yet.
 - **Four faceplates** (graphite, anthracite, silver, black), ten colour palettes or your Home Assistant theme colours, two blended hues, glow, glass and text size.
 - **Living screen**: the aurora follows the bass of the music played in the browser, the screen collapses like a CRT tube on power off, the volume knob turns with its ring, covers cross-fade, and a live radio stream gets a sweeping progress bar. Everything calms down with the system's reduced-motion setting.
 - **Visualizer**: a tap on the cover opens a neon corridor inside the screen. Its buildings are the spectrum bands (bass in front, treble at the far end), streams of particles on the ground speed up on the bass, and the cover glows in the middle with the track title. The ⛶ button takes it full screen; a tap or Escape closes it. It needs WebGL2 (without it, the cover is simply enlarged). The real spectrum drives it for music played in the browser; Spotify and speakers get a calm drift, never a fake beat.
@@ -109,6 +113,7 @@ The card is wide by design (a car stereo is about 2:1). It fits best in a full-w
 | `text` | number | `1.0` | Text size (0.7–1.4) |
 | `tiles_hide` | number | `15` | Fold the tiles after this many seconds without a gesture (`0` = never) |
 | `crossfade` | number | `4` | Crossfade between tracks, in seconds (`0` = cut) |
+| `level` | bool | `false` | Even volume between tracks of the media folder, for the sound of this browser only. Needs `neon_media_gain.py` (see below) |
 | `sleep_after` | number | `5` | Minutes without playback or gesture before the screen falls asleep: the visuals stop and a dim clock stays (`0` = never). Any touch, key or wheel wakes it, and starting playback wakes it too |
 | `news_url` | string | | Address of an RSS or Atom feed, or up to 5 addresses separated by a space: the sites then take turns, and the name of the site is shown under each headline. While the screen is asleep, the headlines replace the clock, with the article photo behind them. Needs `neon_media_news.py`, and every address must be listed in its `news_feeds` (see below); without it, or if no feed can be read, the clock stays. Clicking a headline opens the article; a click anywhere else, or a key, wakes the screen, and a passing mouse does not. When the page loads, the headlines come first even if something is already playing on Spotify or another player, until your first gesture on the card |
 | `news_photo` | number | `45` | Photo brightness, in % (0 to 100) |
@@ -125,11 +130,11 @@ The card is wide by design (a car stereo is about 2:1). It fits best in a full-w
 | `visu_scale` | number | `0.7` | Visualizer: render resolution, as a fraction of the screen's (0.35–1). Lower it if a tablet runs warm |
 | `eq_curve_glow`, `eq_fill`, `eq_spec`, `eq_thumb`, `eq_q` | number | `1.0`, `0.18`, `0.55`, `1.0`, `1.4` | Equalizer look: curve glow, fill under the curve, spectrum behind the curve, handle size, band width (Q) |
 
-Everything on the **Settings** page of the card (faceplate, font, palette, hues, glow, glass, text size, cover backdrop, tile folding, screen sleep, RSS feed, crossfade) can also be changed there, on each device. Those choices win over the card configuration on that device; each one has a reset button.
+Everything on the **Settings** page of the card (faceplate, font, palette, hues, glow, glass, text size, cover backdrop, tile folding, screen sleep, RSS feed, crossfade, even volume) can also be changed there, on each device. Those choices win over the card configuration on that device; each one has a reset button.
 
 ## 🧩 Optional server-side helpers (pyscript)
 
-The card works on its own. Four [pyscript](https://github.com/custom-components/pyscript) services, in the [`pyscript/`](pyscript/) folder, add what a browser cannot do alone. Copy the ones you want to `config/pyscript/`; the card detects each service and simply skips it when it is missing.
+The card works on its own. Seven [pyscript](https://github.com/custom-components/pyscript) services, in the [`pyscript/`](pyscript/) folder, add what a browser cannot do alone. Copy the ones you want to `config/pyscript/`; the card detects each service and simply skips it when it is missing.
 
 | Script | Service | What it adds |
 |---|---|---|
@@ -137,6 +142,9 @@ The card works on its own. Four [pyscript](https://github.com/custom-components/
 | `neon_media_playlists.py` | `pyscript.neon_media_playlists` | Stores the playlists and the radio favourites in `config/neon_media_playlists.json`, shared by every device. A device writing over a list changed elsewhere gets the newer version instead of overwriting it. Without it, there are no saved playlists, only the play queue, and each browser keeps its own radio favourites. |
 | `neon_media_cover.py` | `pyscript.neon_media_cover` | Last-resort cover art from Discogs, for tracks with no embedded or folder image. It needs your own Discogs token, set as `discogs_token` (see below) and used server-side only; without it, the script does nothing and the card keeps its default cover. Results are cached in `config/neon_media_covers.json`. |
 | `neon_media_news.py` | `pyscript.neon_media_news` | Reads the RSS or Atom feed set in `news_url`, which a browser is not allowed to fetch from another site, and returns its 10 latest articles. With several feeds, it returns up to 20 articles, one from each site in turn, and drops a story already covered by another site when the two titles are close enough. Only the addresses listed in `news_feeds` (see below) are fetched; any other address is refused, including after a redirect. Each feed is read at most once every 15 minutes. The photos are loaded by the browser, straight from the news site. |
+| `neon_media_sleep.py` | `pyscript.neon_media_sleep` | Keeps the sleep timer of a player or of Spotify in Home Assistant, and publishes it in `sensor.neon_media_sleep` so every open card shows the time left. Without it, the sleep timer only works for the sound played in the browser. |
+| `neon_media_gain.py` | `pyscript.neon_media_gain` | Measures the loudness (EBU R128) and the peak of each track with the `ffmpeg` shipped with Home Assistant, one track at a time and a few tracks ahead, and keeps the results in `config/neon_media_gains.json`. Needed by `level`. |
+| `neon_media_history.py` | `pyscript.neon_media_history` | Remembers when each album was last played, in `config/neon_media_history.json`, shared by every device. Without it, *Dig something out* picks any album at random. |
 
 ### Settings of the cover and headlines scripts
 
@@ -162,6 +170,10 @@ news_url: https://blabbermouth.net/feed https://lambgoat.com/rss/news
 - `news_feeds`: the only addresses the script may fetch, written exactly as in `news_url`. If a feed redirects, list the final address too; a refused redirect is written to the Home Assistant log with its target.
 
 Call the `pyscript.reload` action (or restart Home Assistant) after a change.
+
+### Upgrading to 0.28
+
+The new features rely on three new scripts: copy `neon_media_sleep.py`, `neon_media_gain.py` and `neon_media_history.py` to `config/pyscript/`. Copy `neon_media_index.py` again too: it now retries while a NAS wakes up, and keeps the previous index when the music folder cannot be read. Then call `pyscript.reload`. Nothing changes for your existing options.
 
 ### Upgrading to 0.27
 

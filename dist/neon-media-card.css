@@ -107,6 +107,8 @@
   .ar .status .pill i{ width:.7cqw; height:.7cqw; border-radius:50%; background:var(--acc);
     box-shadow:0 0 calc(var(--glow) * .8cqw) var(--acc); }
   .ar .status .pill .ic{ width:1.6cqw; height:1.6cqw; color:var(--acc); }
+  .ar .status .slp{ font:inherit; color:inherit; cursor:pointer; border-color:var(--acc-soft); font-variant-numeric:tabular-nums; }
+  .ar .status .slp[hidden]{ display:none; }
   .ar .status .sp{ flex:1; }
 
   .ar .np{ display:grid; grid-template-columns:auto 1fr; gap:2cqw; padding:1.6cqw; min-height:0; position:relative; overflow:hidden; isolation:isolate; }
@@ -342,6 +344,7 @@
   .ar .setr .nwu::placeholder{ color:rgb(var(--ink) / .4); }
   .ar .setr .nm small{ overflow-wrap:anywhere; }
   .ar .setr .rst[hidden]{ display:none; }
+  .ar .setc .chip:disabled{ opacity:.4; pointer-events:none; }
   .ar .setr .rst{ flex:none; padding:.3cqw .9cqw; }
   .ar .chip.pal{ display:inline-flex; align-items:center; gap:.6cqw; }
   .ar .chip .sw{ width:2.4cqw; height:1.1cqw; border-radius:99px; flex:none; box-shadow:0 0 .6cqw rgba(0,0,0,.4); }

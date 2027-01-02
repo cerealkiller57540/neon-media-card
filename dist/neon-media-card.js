@@ -1,7 +1,7 @@
 // neon-media-card : façade d'autoradio double DIN, écran WebGL (aurore + spectre LED) sous du verre HTML.
 // Sources : dossier de médias HA et DLNA lus par le navigateur (vrai spectre via AnalyserNode),
 // Spotify piloté par son media_player (le son sort ailleurs : spectre simulé).
-const VERSION = "0.27.0";
+const VERSION = "0.28.0";
 const TAG = "neon-media-card";
 const OLD_TAG = "autoradio-card"; // nom jusqu'à la 0.16 : alias du type et reprise des réglages par appareil
 const MODULE_URL = new URL(import.meta.url);
@@ -47,6 +47,7 @@ const num = (v, d) => (Number.isFinite(Number(v)) && v !== "" && v !== null ? Nu
 const fmt = (s) => (Number.isFinite(s) && s >= 0 ? Math.floor(s / 60) + ":" + String(Math.floor(s % 60)).padStart(2, "0") : "--:--");
 
 const I = {
+  moon: '<path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5Z"/>',
   power: '<path d="M12 3v8"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0"/>',
   home: '<path d="M3.5 11 12 4l8.5 7"/><path d="M6 9.5V20h12V9.5"/>',
   back: '<path d="M9 7 4 12l5 5"/><path d="M4 12h10.5a5 5 0 0 1 0 10H12"/>',
@@ -368,6 +369,29 @@ const EN = {
   " favoris au plus": " favorites at most",
   "Favoris modifiés ailleurs : rechargés, refaites le geste": "Favorites changed elsewhere: reloaded, try again",
   "Favoris non enregistrés : ": "Favorites not saved: ",
+  "Minuterie": "Sleep timer",
+  "coupée": "off",
+  "non": "off",
+  "fin du titre en cours": "ends with the track",
+  "service pyscript.neon_media_sleep absent": "pyscript.neon_media_sleep service missing",
+  "Minuterie refusée : ": "Sleep timer refused: ",
+  "Arrêt dans ": "Stopping in ",
+  "Minuterie annulée": "Sleep timer cancelled",
+  "Minuterie : bonne nuit": "Sleep timer: good night",
+  "Volume égal": "Even volume",
+  "service pyscript.neon_media_gain absent": "pyscript.neon_media_gain service missing",
+  "entre les morceaux, son de cet appareil seulement": "between tracks, this device's sound only",
+  "coupé · son de cet appareil seulement": "off · this device's sound only",
+  "actif": "on",
+  "Volume égal entre les morceaux (son du navigateur, service pyscript.neon_media_gain)": "Even volume between tracks (browser sound, pyscript.neon_media_gain service)",
+  "Ressors-moi un truc": "Dig something out",
+  "album au hasard": "random album",
+  "Recherche d'un album…": "Looking for an album…",
+  "Bibliothèque indisponible : ouvrez d'abord la source MP3": "Library unavailable: open the MP3 source first",
+  "Aucun album trouvé dans la bibliothèque": "No album found in the library",
+  "Pas écouté depuis ": "Not played for ",
+  " mois": " months",
+  " jours": " days",
 };
 
 const AUDIO_RE = /\.(mp3|flac|ogg|oga|opus|m4a|aac|wav|webm)$/i;
@@ -383,6 +407,17 @@ const OUT_DFLT = [];
 const RM_WIN = 30;
 const CHAIN_MAX = 200; // titres confiés d'un coup à pyscript.neon_media_chain : une page cachée ne peut plus compléter la liste
 const CHAIN_SENSOR = "sensor.neon_media_chain";
+const SLEEP_SENSOR = "sensor.neon_media_sleep";
+const SLEEP_MIN = [15, 30, 45, 60, 90];
+const SLEEP_FADE = 20000; // baisse du son du navigateur avant l'arrêt (ms)
+const MS_LOCAL = "media-source://media_source/local/";
+// Volume égal : sonie visée (LUFS), crête laissée sous 0 dBFS, et correction d'un titre pas encore mesuré (masters courants ≈ -9 LUFS).
+const LV_TARGET = -14, LV_PEAK = -1, LV_MAX = 9, LV_MIN = -20, LV_GUESS = -5;
+const LV_AHEAD = 12;
+// Album : nombre de titres plausible, sous-dossiers de disque réunis (même règle que neon_media_index.py).
+const AG_MIN = 5, AG_MAX = 60, AG_OLD = 60 * 86400;
+const DISC_DIR = /^(bonus[\s_.-]*)?(cd|dvd|dis[ck]|disque)[\s_.-]*\w{0,2}$/i;
+const LISTEN_MS = 30000; // écoute à partir de laquelle un album compte comme ressorti
 const RM_ASK_MS = 6000; // après un ordre de la carte, les états transitoires du lecteur ne comptent pas
 // Titres suivants signés d'avance pour le son du navigateur (≈ 2 h) : HA coupe la connexion d'une page
 // cachée depuis 5 min, et sans connexion plus aucune URL ne peut être signée.
@@ -474,7 +509,7 @@ const SET_UI = {
   tiles_hide: ["Replier les tuiles", (v) => (v ? tx("après ") + v + " s" : tx("jamais"))],
   sleep_after: ["Éteindre l'écran", (v) => (v ? tx("après ") + v + " min" : tx("jamais"))], crossfade: ["Fondu entre titres", (v) => (v ? v + " s" : tx("coupé"))],
 };
-const SET_KEYS = ["theme", "font", "palette_ha", "news_url", ...Object.keys(SET_UI)];
+const SET_KEYS = ["theme", "font", "palette_ha", "level", "news_url", ...Object.keys(SET_UI)];
 // Tuiles repliées, la zone de lecture occupe toute la largeur : seule une bande au bord droit les rouvre, sinon une souris qui traîne sur le titre ou les commandes les ferait revenir.
 const WAKE_ZONE = 0.14; // fraction de la largeur de l'écran, depuis le bord droit
 const WAKE_DWELL = 1500; // ms d'arrêt de la souris dans cette bande avant de rouvrir : un simple passage ne compte pas
@@ -1137,6 +1172,7 @@ class NeonMediaCard extends HTMLElement {
     if (!THEMES.includes(c.theme)) c.theme = "graphite";
     if (!FONT_IDS.includes(c.font)) c.font = "system";
     c.palette_ha = config.palette_ha === true || Number(config.palette_ha) === 1;
+    c.level = config.level === true || Number(config.level) === 1;
     const prev = this._cfg;
     this._cfg = c;
     if (prev && (prev.media_folder !== c.media_folder || prev.dlna_folder !== c.dlna_folder)) { this.S.libs = {}; this._idxP = null; }
@@ -1239,6 +1275,7 @@ class NeonMediaCard extends HTMLElement {
       '<div class="screen"><canvas></canvas><div class="nite" aria-hidden="true"></div><div class="news" aria-hidden="true"><div class="lay"><i></i><a class="ntx" target="_blank" rel="noopener noreferrer" tabindex="-1"><h4></h4><p></p></a></div><div class="lay"><i></i><a class="ntx" target="_blank" rel="noopener noreferrer" tabindex="-1"><h4></h4><p></p></a></div></div><div class="ui">' +
       '<header class="status"><span class="clock">--:--</span>' +
       '<span class="pill"><i></i><span class="srcn"></span></span><span class="sp"></span>' +
+      '<button class="pill slp" data-a="setgo" hidden aria-label="' + tx("Minuterie") + '"><span class="ic">' + svg("moon") + '</span><span class="sln"></span></button>' +
       '<span class="pill"><span class="ic">' + svg("out") + '</span><span class="outn"></span></span>' +
       '<span class="pill"><span class="ic">' + svg("volup") + '</span><span class="voln"></span></span></header>' +
       '<section class="np glass"><div class="cover"><img alt="" referrerpolicy="no-referrer"></div><div class="meta">' +
@@ -1545,6 +1582,7 @@ class NeonMediaCard extends HTMLElement {
     S.on = !S.on;
     this._scr.classList.toggle("off", !S.on);
     if (!S.on) {
+      this._slCancel();
       if (S.src === "spotify") { if (this._spState()?.state === "playing") this._call("media_pause"); }
       else if (this._rmPlaying()) this._rmHalt();
       else if (this._rdLive()) this._rdStop();
@@ -1571,6 +1609,7 @@ class NeonMediaCard extends HTMLElement {
   }
 
   _showSource() {
+    this._slMove();
     const S = this.S;
     for (const el of this._root.querySelectorAll(".tile")) el.classList.toggle("active", el.dataset.id === S.src);
     const t = TILES.find((x) => x.id === S.src);
@@ -2041,7 +2080,7 @@ class NeonMediaCard extends HTMLElement {
       if (cors) a.crossOrigin = "anonymous";
       a.preload = "auto";
       a.addEventListener("ended", () => { if (a === this._audio) this._onEnded(); });
-      a.addEventListener("timeupdate", () => this._xfCheck(a));
+      a.addEventListener("timeupdate", () => { this._xfCheck(a); if (a === this._audio) this._slTick(); });
       a.addEventListener("error", () => this._onError(a));
       a.addEventListener("playing", () => {
         this.S.fails = 0;
@@ -2087,10 +2126,15 @@ class NeonMediaCard extends HTMLElement {
     this._pre.connect(this._filt[0]);
     for (let i = 0; i < 9; i++) this._filt[i].connect(this._filt[i + 1]);
     this._filt[9].connect(this._an);
-    this._an.connect(ac.destination);
-    this._xg = [this._auWA, this._auWA2].map((a) => {
+    // Gain maître de la minuterie, après l'analyser : le spectre ne s'éteint pas avec le son.
+    this._mg = ac.createGain();
+    this._an.connect(this._mg);
+    this._mg.connect(ac.destination);
+    this._rg = [ac.createGain(), ac.createGain()]; // volume égal, un par élément
+    this._xg = [this._auWA, this._auWA2].map((a, i) => {
       const g = ac.createGain();
-      ac.createMediaElementSource(a).connect(g);
+      ac.createMediaElementSource(a).connect(this._rg[i]);
+      this._rg[i].connect(g);
       g.connect(this._pre);
       return g;
     });
@@ -2168,6 +2212,7 @@ class NeonMediaCard extends HTMLElement {
     const gIn = this._xg[1 - k].gain, gOut = this._xg[k].gain;
     gIn.cancelScheduledValues(this._actx.currentTime);
     gIn.setValueAtTime(0, this._actx.currentTime);
+    this._lvSet(to, tr);
     to.src = url;
     to.volume = S.vol / 100;
     await to.play();
@@ -2223,9 +2268,290 @@ class NeonMediaCard extends HTMLElement {
 
   _presign() {
     const S = this.S;
+    this._lvAhead();
     if (!this._resolve || this._rmE() || S.src === "spotify" || S.queue.length < 2 || this._offline() || this._rdLive()) return;
     const next = S.shuffle ? this._shufFill(PRESIGN) : this._rmAhead(S.idx, PRESIGN).map((j) => S.queue[j]);
     for (const t of next) this._resolve(t.id).catch(() => {});
+  }
+
+  /* ── volume égal ── */
+  _lvOn() {
+    return !!this._cfg.level && !!this._hass?.services?.pyscript?.neon_media_gain;
+  }
+
+  _lvGain(tr) {
+    if (!this._lvOn() || !tr || tr.live || !tr.id.startsWith(MS_LOCAL)) return 1;
+    const m = this._lvC?.get(tr.id);
+    const db = m && Number.isFinite(m[0]) && Number.isFinite(m[1]) ? clamp(Math.min(LV_TARGET - m[0], LV_PEAK - m[1]), LV_MIN, LV_MAX) : LV_GUESS;
+    return Math.pow(10, db / 20);
+  }
+
+  // `ramp` (s) : valeur arrivée pendant la lecture, rejointe en douceur.
+  _lvSet(a, tr, ramp = 0) {
+    if (!this._rg || !this._wa(a)) return;
+    const p = this._rg[a === this._auWA ? 0 : 1].gain, t = this._actx.currentTime, v = this._lvGain(tr);
+    p.cancelScheduledValues(t);
+    p.setValueAtTime(ramp ? p.value : v, t);
+    if (ramp) p.linearRampToValueAtTime(v, t + ramp);
+  }
+
+  // Mesure le titre en cours puis les suivants ; le service n'en mesure qu'un par appel.
+  async _lvAhead() {
+    const S = this.S;
+    if (this._lvBusy || !this._lvOn() || this._rmE() || S.src === "spotify" || this._rdLive()) return;
+    this._lvBusy = true;
+    try {
+      const C = (this._lvC ||= new Map());
+      for (let k = 0; k < 40 && this._lvOn() && !this._offline(); k++) {
+        const cur = S.queue[S.idx];
+        if (!cur || cur.live) return;
+        const next = S.shuffle ? this._shufFill(PRESIGN) : this._rmAhead(S.idx, LV_AHEAD).map((j) => S.queue[j]);
+        const ids = [cur, ...next.slice(0, LV_AHEAD)].map((t) => t.id).filter((id) => id.startsWith(MS_LOCAL) && !C.has(id));
+        if (!ids.length) return;
+        const r = await this._hass.callWS({ type: "call_service", domain: "pyscript", service: "neon_media_gain", service_data: { ids }, return_response: true });
+        const g = r?.response?.gains || {}, got = Object.keys(g);
+        for (const id of got) C.set(id, g[id]);
+        const now = S.queue[S.idx];
+        if (now && g[now.id] && this._audio) this._lvSet(this._audio, now, 3);
+        if (!got.length) return;
+      }
+    } catch (e) {
+      console.warn(TAG + ": volume égal", e);
+    } finally {
+      this._lvBusy = false;
+    }
+  }
+
+  /* ── minuterie d'arrêt ──
+   * Lecteur de la maison et Spotify : tenue par HA (pyscript.neon_media_sleep), la page peut se fermer.
+   * Son du navigateur : tenue ici, le son s'arrêterait de toute façon avec la page. */
+  _slE() {
+    return this.S.src === "spotify" ? this._cfg.entity || "" : this._rmE() || "";
+  }
+
+  _slEnd(e = this._slE()) {
+    if (!e) return this._slAt || 0;
+    const at = this._hass?.states?.[SLEEP_SENSOR]?.attributes?.timers?.[e];
+    return at ? at * 1000 : 0;
+  }
+
+  _slOk() {
+    return !this._slE() || !!this._hass?.services?.pyscript?.neon_media_sleep;
+  }
+
+  async _slPut(e, minutes) {
+    if (e) {
+      const r = await this._hass.callWS({ type: "call_service", domain: "pyscript", service: "neon_media_sleep", service_data: { op: "set", entity_id: e, minutes }, return_response: true });
+      if (!r?.response?.ok) throw new Error(r?.response?.error || "?");
+      return;
+    }
+    this._slClear();
+    if (!minutes) return;
+    this._slAt = Date.now() + minutes * 60000;
+    this._slTick();
+  }
+
+  async _slSet(minutes) {
+    const e = this._slE();
+    this._slFor = minutes ? { e, min: minutes, set: Date.now(), end: Date.now() + minutes * 60000 } : null;
+    try {
+      await this._slPut(e, minutes);
+      this._toast(minutes ? tx("Arrêt dans ") + minutes + " min" : tx("Minuterie annulée"));
+    } catch (err) {
+      this._slFor = null;
+      this._toast(tx("Minuterie refusée : ") + (err.message || err));
+    }
+    this._setRender();
+  }
+
+  // Arrêt ou extinction à la main : la minuterie n'a plus d'objet.
+  _slCancel() {
+    const e = this._slE();
+    // _slFor : minuterie posée à l'instant, que le capteur n'affiche pas encore.
+    if (!this._slEnd(e) && this._slFor?.e !== e) return;
+    this._slFor = null;
+    this._slPut(e, 0).catch(() => {});
+  }
+
+  // Sortie ou source changée : la minuterie posée ici suit le son.
+  _slMove() {
+    const F = this._slFor, e = this._slE();
+    if (!F || F.e === e) return;
+    const left = (F.end - Date.now()) / 60000;
+    // Échue, ou annulée depuis un autre écran (le capteur met un instant à suivre la pose).
+    if (left <= 0 || (!this._slEnd(F.e) && Date.now() - F.set > 5000)) { this._slFor = null; return; }
+    if (!this._slOk()) return;
+    const old = F.e;
+    F.e = e;
+    F.set = Date.now();
+    this._slPut(old, 0).catch(() => {});
+    this._slPut(e, left).catch((err) => { this._slFor = null; this._toast(tx("Minuterie refusée : ") + (err.message || err)); });
+  }
+
+  // Gain maître et volume de l'élément direct remis en place, sinon la lecture suivante serait muette.
+  _slClear() {
+    clearTimeout(this._slT);
+    this._slAt = 0;
+    if (!this._slFade) return;
+    this._slFade = false;
+    if (this._mg) {
+      const t = this._actx.currentTime, g = this._mg.gain;
+      g.cancelScheduledValues(t);
+      g.setValueAtTime(g.value, t);
+      g.linearRampToValueAtTime(1, t + 0.3);
+    }
+    if (this._auDirect) this._auDirect.volume = this.S.vol / 100;
+  }
+
+  // Appelé par un délai ET par timeupdate : une page cachée n'exécute plus ses délais qu'une fois par minute.
+  _slTick() {
+    if (!this._slAt) return;
+    const now = Date.now(), left = this._slAt - now, a = this._audio;
+    clearTimeout(this._slT);
+    if (left <= 0) {
+      const live = this._rdLive();
+      if (!this._rmE() && this.S.src !== "spotify") {
+        if (live) this._rdStop();
+        else if (a) { this._xfStop(a); a.pause(); }
+      }
+      this._slFor = null;
+      this._slClear();
+      this._toast(tx("Minuterie : bonne nuit"));
+      this._showSource();
+      this._setRender();
+      return;
+    }
+    if (left <= SLEEP_FADE) {
+      if (!this._slFade) {
+        this._slFade = true;
+        if (this._mg) {
+          const t = this._actx.currentTime, g = this._mg.gain;
+          g.cancelScheduledValues(t);
+          g.setValueAtTime(1, t);
+          g.linearRampToValueAtTime(0, t + left / 1000);
+        }
+      }
+      if (a && a === this._auDirect) a.volume = clamp((this.S.vol / 100) * (left / SLEEP_FADE), 0, 1);
+    }
+    this._slT = setTimeout(() => this._slTick(), left > SLEEP_FADE ? left - SLEEP_FADE : Math.min(left, 250));
+  }
+
+  _slTxt() {
+    const end = this._slEnd();
+    if (!end) return "";
+    const s = Math.ceil((end - Date.now()) / 1000);
+    return s <= 0 ? tx("fin du titre en cours") : s < 60 ? s + " s" : Math.ceil(s / 60) + " min";
+  }
+
+  _slPaint() {
+    const t = this._slTxt();
+    const was = this._slShown;
+    if (t === was) return;
+    this._slShown = t;
+    this.$(".slp").hidden = !t;
+    this.$(".sln").textContent = t;
+    if (this.S.page !== "set") return;
+    // Le décompte seul ne refait pas la page : un curseur tenu sous le doigt serait remplacé.
+    const sm = was && t && this.$(".slr .nm small");
+    if (sm) sm.textContent = t;
+    else this._setRender();
+  }
+
+  /* ── « Ressors-moi un truc » ── */
+  // Dossier d'album d'un titre, sous la racine des médias ; CD1, CD2… comptent pour un seul album.
+  _agKey(dir) {
+    const i = dir.lastIndexOf("/");
+    return i > 0 && DISC_DIR.test(dir.slice(i + 1)) ? dir.slice(0, i) : dir;
+  }
+
+  _agDir(id) {
+    return id.startsWith(MS_LOCAL) ? id.slice(MS_LOCAL.length, Math.max(MS_LOCAL.length, id.lastIndexOf("/"))) : "";
+  }
+
+  _agAlbums(lib) {
+    if (this._agOf === lib) return this._ag;
+    const G = new Map(), par = new Set();
+    for (const t of lib.tracks) {
+      const d = this._agDir(t.id);
+      if (!d) continue;
+      const k = this._agKey(d), L = G.get(k);
+      if (L) L.push(t);
+      else {
+        G.set(k, [t]);
+        for (let p = k, i; (i = p.lastIndexOf("/")) > 0;) par.add((p = p.slice(0, i)));
+      }
+    }
+    // Dossier de genre ou d'artiste où traînent des titres isolés : il contient d'autres albums et ses titres ne sont pas numérotés.
+    const numd = (L) => L.filter((t) => /(^|[\s\-_.([])\d{1,3}([\s\-_.)\]]|$)/.test(t.title)).length >= L.length * 0.6;
+    this._agOf = lib;
+    return (this._ag = [...G].filter(([k, L]) => L.length >= AG_MIN && L.length <= AG_MAX && (!par.has(k) || numd(L))));
+  }
+
+  async _agPlayed() {
+    const out = new Map();
+    if (!this._hass?.services?.pyscript?.neon_media_history) return out;
+    try {
+      const r = await this._hass.callWS({ type: "call_service", domain: "pyscript", service: "neon_media_history", service_data: { op: "get" }, return_response: true });
+      for (const [d, at] of Object.entries(r?.response?.played || {})) { const k = this._agKey(d); out.set(k, Math.max(out.get(k) || 0, at)); }
+    } catch (e) { console.warn(TAG + ": historique", e); }
+    return out;
+  }
+
+  async _agGo() {
+    const S = this.S;
+    if (this._agBusy) return;
+    this._agBusy = true;
+    try {
+      this._toast(tx("Recherche d'un album…"));
+      let lib = S.libs.mp3;
+      if (!lib && this._cfg.media_folder) {
+        lib = await this._libFromIndex(this._cfg.media_folder).catch(() => null);
+        if (lib) S.libs.mp3 = lib;
+      }
+      if (!lib) { this._toast(tx("Bibliothèque indisponible : ouvrez d'abord la source MP3")); return; }
+      const played = await this._agPlayed(), seen = (this._agSeen ||= []), now = Date.now() / 1000;
+      let all = this._agAlbums(lib);
+      if (all.length > seen.length) all = all.filter(([k]) => !seen.includes(k));
+      if (!all.length) { this._toast(tx("Aucun album trouvé dans la bibliothèque")); return; }
+      const fresh = all.filter(([k]) => !played.has(k)), old = all.filter(([k]) => now - played.get(k) > AG_OLD);
+      // Sans la part « déjà aimé », une grande bibliothèque ne ressortirait que de l'inconnu pendant des années.
+      let pool = old.length && (!fresh.length || Math.random() < 0.34) ? old : fresh;
+      if (!pool.length) pool = all.slice().sort((a, b) => played.get(a[0]) - played.get(b[0])).slice(0, Math.ceil(all.length / 4));
+      const [key, L] = pool[Math.floor(Math.random() * pool.length)];
+      seen.push(key);
+      if (seen.length > 50) seen.shift();
+      if (!S.on) this._power();
+      if (S.src !== "mp3") { if (S.src !== "spotify") { if (this._rdLive()) this._rdStop(); else this._audio?.pause(); } S.src = "mp3"; }
+      S.shuffle = false; // un album s'écoute dans l'ordre
+      this._playSave();
+      S.queue = L.slice().sort((a, b) => COLL.compare(a.id, b.id));
+      S.queueOf = "mp3:alb:" + key;
+      this._showSource();
+      const days = played.has(key) ? Math.floor((now - played.get(key)) / 86400) : 0;
+      this._toast(key.slice(key.lastIndexOf("/") + 1) + (days > 1 ? " · " + tx("Pas écouté depuis ") + (days > 60 ? Math.round(days / 30.4) + tx(" mois") : days + tx(" jours")) : ""));
+      this._page("home");
+      this._playIdx(0);
+    } finally {
+      this._agBusy = false;
+    }
+  }
+
+  // Note l'album écouté ; une écoute trop courte ou en pause est revue plus tard.
+  _hsArm(tr) {
+    if (tr?.id === this._hsId) return;
+    clearTimeout(this._hsT);
+    this._hsId = tr?.id;
+    const d = tr && !tr.live ? this._agKey(this._agDir(tr.id)) : "";
+    if (!d || d === this._hsLast) return;
+    const go = () => {
+      const S = this.S;
+      if (S.queue[S.idx]?.id !== tr.id) return;
+      if (S.src === "spotify" || !this._playing() || this._offline() || (this._rmE() && !this._rmOwn())) { this._hsT = setTimeout(go, LISTEN_MS); return; }
+      if (!this._hass?.services?.pyscript?.neon_media_history) return;
+      this._hsLast = d;
+      this._hass.callService("pyscript", "neon_media_history", { op: "add", folder: d }).catch(() => { this._hsLast = ""; });
+    };
+    this._hsT = setTimeout(go, LISTEN_MS);
   }
 
   _offline() {
@@ -2490,6 +2816,7 @@ class NeonMediaCard extends HTMLElement {
     if (quick) this._xfQuick(cur, next);
     else this._xfStop(next);
     this._audio = next;
+    this._lvSet(next, tr);
     next.src = url;
     next.volume = S.vol / 100;
     try {
@@ -2546,6 +2873,7 @@ class NeonMediaCard extends HTMLElement {
   }
 
   _showTrack() {
+    this._hsArm(this.S.queue[this.S.idx]);
     const S = this.S, tr = S.queue[S.idx];
     if (S.src === "radio") {
       const t = this._rdOwn() && tr ? tr : this._rdLast();
@@ -2729,6 +3057,7 @@ class NeonMediaCard extends HTMLElement {
   // le navigateur revient au début du titre. Lecture repart ensuite du début du titre en cours.
   async _stop() {
     const S = this.S;
+    this._slCancel();
     if (S.src === "spotify") { if (this._spState()?.state === "playing") this._call("media_pause"); return; }
     const e = this._rmE();
     if (e) {
@@ -3253,6 +3582,11 @@ class NeonMediaCard extends HTMLElement {
       '</small></span><input class="nwu" type="text" inputmode="url" data-k="news_url" maxlength="500" spellcheck="false" autocomplete="off" autocapitalize="off" value="' + esc(c.news_url) +
       '" placeholder="' + tx("adresses des flux (espace entre deux), vide = l'heure seule") + '" aria-label="' + tx("Titres (flux RSS)") + '"><button class="chip" data-a="setnews">OK</button>' + rst("news_url", true) + "</div>";
     h += '<p class="sph">' + tx("Son") + '</p>' + sl("crossfade");
+    const gOk = !!this._hass?.services?.pyscript?.neon_media_gain, slOk = this._slOk(), slT = this._slTxt(), F = slT && this._slFor;
+    h += '<div class="setr' + mod("level") + '"><span class="nm">' + tx("Volume égal") + "<small>" + tx(!gOk ? "service pyscript.neon_media_gain absent" : c.level ? "entre les morceaux, son de cet appareil seulement" : "coupé · son de cet appareil seulement") +
+      '</small></span><span class="setc">' + [[0, "coupé"], [1, "actif"]].map(([v, l]) => '<button class="chip' + (+c.level === v ? " on" : "") + '" data-a="setlv" data-o="' + v + '"' + (gOk ? "" : " disabled") + ">" + tx(l) + "</button>").join("") + "</span>" + rst("level") + "</div>";
+    h += '<div class="setr slr"><span class="nm">' + tx("Minuterie") + "<small>" + (slOk ? esc(slT) || tx("coupée") : tx("service pyscript.neon_media_sleep absent")) + '</small></span><span class="setc">' +
+      [0, ...SLEEP_MIN].map((m) => '<button class="chip' + ((m ? F?.min === m : !slT) ? " on" : "") + '" data-a="setsl" data-o="' + m + '"' + (slOk ? "" : " disabled") + ">" + (m ? m + " min" : tx("non")) + "</button>").join("") + "</span></div>";
     const lib = S.libs.mp3;
     h += '<p class="sph">' + tx("Bibliothèque") + '</p>' + btn("setlib", svg(TILES.find((t) => t.id === "mp3").ic), tx("Relire le dossier MP3"),
       S.loading === "mp3" ? tx("Lecture en cours…") : lib ? lib.tracks.length.toLocaleString(LOC()) + tx(" titres") + (lib.indexed ? tx(" · index du ") + lib.indexed : "") : tx("régénère l'index côté HA puis le relit"), !!S.loading);
@@ -3302,13 +3636,20 @@ class NeonMediaCard extends HTMLElement {
 
   _setAct(a, o) {
     if (a === "setnews") { this._newsSet(this.$(".spg .nwu").value); return; }
-    if (a === "setth" && THEMES.includes(o)) this._setPut("theme", o);
+    if (a === "setgo") { this._page("set"); this.$(".slr")?.scrollIntoView({ block: "center" }); return; }
+    if (a === "setsl") { this._slSet(+o || 0); return; }
+    if (a === "setlv") this._setPut("level", +o ? 1 : 0);
+    else if (a === "setth" && THEMES.includes(o)) this._setPut("theme", o);
     else if (a === "setfont" && FONT_IDS.includes(o)) this._setPut("font", o);
     else if (a === "setpal" && PALETTES[+o]) this._setPut({ hue: PALETTES[+o][1], hue2: PALETTES[+o][2], palette_ha: 0 });
     else if (a === "setpalha") this._setPut({ palette_ha: 1 });
     else if (a === "setrst" && SET_KEYS.includes(o)) this._setPut(o, undefined);
     else if (a === "setall") { this._setPut(null); this._toast(tx("Réglages de la carte rétablis")); }
     else if (a === "setlib") this._refreshLib().then(() => this._setRender());
+    if (a === "setlv" || a === "setrst" || a === "setall") {
+      if (this._audio) this._lvSet(this._audio, this.S.queue[this.S.idx], 0.5);
+      this._lvAhead();
+    }
     this._setRender();
   }
 
@@ -3867,6 +4208,7 @@ class NeonMediaCard extends HTMLElement {
       };
       let h = "";
       if (!pend) h += tile({ k: "queue" }, "mp3", tx("File en cours"), S.queue.length ? S.queue.length.toLocaleString(LOC()) + tx(" titres") : tx("vide"));
+      if (!pend && this._cfg.media_folder) h += tile({ k: "dig" }, "shuffle", tx("Ressors-moi un truc"), tx("album au hasard"));
       for (const l of lists) h += tile({ k: "list", id: l.id }, "lists", l.name, l.tracks.length + tx(" titre") + (l.tracks.length > 1 ? "s" : ""));
       if (P.lists) h += tile({ k: "new" }, "plus", tx("Nouvelle liste"), "");
       if (P.err || !P.lists) h += '<p class="spmsg">' + esc(P.err || tx("Chargement des listes…")) + "</p>";
@@ -3931,6 +4273,7 @@ class NeonMediaCard extends HTMLElement {
     const it = this._plItems?.[i];
     if (!it) return;
     const pend = this._plPend;
+    if (it.k === "dig") { this._agGo(); return; }
     if (it.k === "new") this._plAsk(tx("Nouvelle liste"), "", (nm) => this._plCreate(nm, pend ? pend.tracks : []));
     else if (pend) this._plAddTo(it.id, pend.tracks);
     else { this._plView = it.k === "queue" ? { kind: "queue" } : { kind: "list", id: it.id }; this._plFq = ""; this._plRender(); }
@@ -4378,7 +4721,9 @@ class NeonMediaCard extends HTMLElement {
     this._xfStop(null);
     for (const a of [this._auWA, this._auWA2, this._auDirect]) if (a) { a.removeAttribute("src"); a.load(); }
     this._actx?.close();
-    this._actx = this._an = this._audio = this._auWA = this._auWA2 = this._auDirect = this._pre = this._filt = this._xg = null;
+    this._actx = this._an = this._audio = this._auWA = this._auWA2 = this._auDirect = this._pre = this._filt = this._xg = this._rg = this._mg = null;
+    this._slClear();
+    clearTimeout(this._hsT);
   }
 
   _fit() {
@@ -4422,6 +4767,7 @@ class NeonMediaCard extends HTMLElement {
     this.$(".t1").textContent = live ? tx("EN DIRECT") : dur ? "-" + fmt(dur - pos) : "--:--";
     const d = new Date(), clock = String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
     if (clock !== this._clock) { this.$(".clock").textContent = this.$(".nite").textContent = clock; this._clock = clock; }
+    this._slPaint();
     const pl = this._playing(), pp = pl ? "pause" : "play";
     // lecture demandée mais pas de données (disque en veille) : sans ce message la card semble bloquée
     const w = pl && !live && S.src !== "spotify" && !this._rmE() && this._audio && !this._audio.error && this._audio.readyState < 3;
@@ -4483,6 +4829,7 @@ class NeonMediaCard extends HTMLElement {
 
 /* ── éditeur ── */
 const LABELS = {
+  level: "Volume égal entre les morceaux (son du navigateur, service pyscript.neon_media_gain)",
   news_url: "Flux RSS (URL, espace entre deux, vide = l'heure seule)", news_photo: "Photo (%)", news_veil: "Voile sous le titre (%)", news_blur: "Flou de la photo",
   news_size: "Taille du titre", news_text: "Luminosité du texte (%)", news_every: "Durée d'un titre (s)", news_fade: "Durée du fondu (s)",
   entity: "Lecteur Spotify (media_player)",
@@ -4542,7 +4889,7 @@ class NeonMediaCardEditor extends HTMLElement {
       { type: "expandable", name: "nwx", flatten: true, title: tx("Titres en veille (flux RSS)"),
         schema: [{ name: "news_url", selector: { text: {} } }, ...Object.keys(NEWS_LOOK).map(sl)] },
       { type: "expandable", name: "eqx", flatten: true, title: tx("Égaliseur et fondu"),
-        schema: [...Object.keys(EQ_LOOK).map(sl), sl("crossfade"), { name: "eq_folder", selector: { text: {} } }] },
+        schema: [...Object.keys(EQ_LOOK).map(sl), sl("crossfade"), { name: "level", selector: { boolean: {} } }, { name: "eq_folder", selector: { text: {} } }] },
       { type: "expandable", name: "vzx", flatten: true, title: tx("Visu plein écran"), schema: [
         { name: "visu_open", selector: { select: { mode: "dropdown", options: [{ value: "screen", label: tx("Dans l'écran de la carte (⛶ pour le plein écran)") }, { value: "full", label: tx("En plein écran") }] } } },
         ...VISU_ED.map((k) => sl("visu_" + k))] },
@@ -4566,7 +4913,7 @@ class NeonMediaCardEditor extends HTMLElement {
     }
     this._form.hass = this._hass;
     this._form.schema = this._schema();
-    this._defaults = { theme: "graphite", font: "system", ...LOOK, hue2: (num(this._config.hue, LOOK.hue) + 55) % 360, ...EQ_LOOK, crossfade: XFADE, tiles_hide: TILES_HIDE, sleep_after: SLEEP_AFTER, ...NEWS_LOOK,
+    this._defaults = { theme: "graphite", font: "system", level: false, ...LOOK, hue2: (num(this._config.hue, LOOK.hue) + 55) % 360, ...EQ_LOOK, crossfade: XFADE, tiles_hide: TILES_HIDE, sleep_after: SLEEP_AFTER, ...NEWS_LOOK,
       visu_open: "screen", ...Object.fromEntries(VISU_ED.map((k) => ["visu_" + k, VISU[k]])) };
     this._form.data = { ...this._defaults, ...this._config };
   }

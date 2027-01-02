@@ -41,6 +41,10 @@ COVER_RE = [re.compile(p, re.I) for p in (r"^cover\.(jpe?g|png|webp)$", r"^folde
 DISC_DIR = re.compile(r"^(bonus[\s_.-]*)?(cd|dvd|dis[ck]|disque)[\s_.-]*\w{0,2}$", re.I)
 WMP_GUID = re.compile(r"^albumart_(\{[^}]+\})_", re.I)
 MIXED_GUIDS = 6
+# Un NAS en veille refuse la première lecture le temps que ses disques démarrent (≈22 s) : on la refait.
+RETRIES, RETRY_WAIT = 4, 10
+# En dessous de cette part de l'ancien index, un passage qui a eu des erreurs est jugé incomplet et n'est pas écrit.
+KEEP_RATIO = 0.9
 # Mêmes exclusions que media-source.js : dossiers système Windows/Synology et dossiers cachés.
 JUNK_DIR = re.compile(r"^(\$RECYCLE\.BIN|System Volume Information|@eaDir|#recycle|#snapshot|\..*)$", re.I)
 
@@ -74,14 +78,25 @@ def _build_index():
             f.write(data)
         os.replace(tmp, path)
 
+    def _scan(path, tries):
+        for n in range(tries):
+            try:
+                with os.scandir(path) as it:
+                    return list(it)
+            except OSError as e:
+                last = e
+                if n + 1 < tries:
+                    time.sleep(RETRY_WAIT)
+        raise last
+
     t0 = time.time()
     dirs, tracks, lists, imgs, errors = [], [], [], {}, 0
     stack = [""]
     while stack:
         rel = stack.pop()
         try:
-            with os.scandir(os.path.join(ROOT_DIR, rel) if rel else ROOT_DIR) as it:
-                entries = list(it)
+            # Racine et partages seulement : réessayer chaque dossier illisible ferait durer le passage des heures.
+            entries = _scan(os.path.join(ROOT_DIR, rel) if rel else ROOT_DIR, RETRIES if "/" not in rel else 1)
         except OSError:
             errors += 1
             continue
@@ -131,7 +146,15 @@ def _build_index():
         "img": imgs,
     }
     raw = json.dumps(doc, ensure_ascii=False, separators=(",", ":"))
-    _atomic(OUT, raw)
+    try:
+        with open(OUT, encoding="utf-8") as f:
+            old = len(json.load(f)["t"])
+    except (OSError, ValueError, KeyError, TypeError):
+        old = 0
+    # Partage injoignable (erreurs) ou pas monté (dossier vide, sans erreur) : l'index précédent reste en place.
+    kept = old > 0 and (not tracks or (errors > 0 and len(tracks) < old * KEEP_RATIO))
+    if not kept:
+        _atomic(OUT, raw)
 
     feq = 0
     if os.path.isdir(EQ_DIR):
@@ -139,7 +162,7 @@ def _build_index():
         feq = len(names)
         _atomic(os.path.join(EQ_DIR, "index.json"), json.dumps(names, ensure_ascii=False, indent=0))
     return {"tracks": len(tracks), "dirs": len(dirs), "lists": len(lists), "covers": len(imgs), "feq": feq,
-            "errors": errors, "bytes": len(raw), "seconds": round(time.time() - t0, 1)}
+            "errors": errors, "kept": old if kept else 0, "bytes": len(raw), "seconds": round(time.time() - t0, 1)}
 
 
 async def _clean():
@@ -155,11 +178,14 @@ async def _run(origin):
         log.error(f"neon_media_index ({origin}) : {e}")
         state.set("sensor.neon_media_index", "erreur", {"friendly_name": "Neon Media : index", "error": str(e)[:200]})
         return
-    log.info(f"neon_media_index ({origin}) : {r}")
+    if r["kept"]:
+        log.warning(f"neon_media_index ({origin}) : dossier de musique illisible ou incomplet ({r['tracks']} titres, {r['errors']} erreurs), index précédent gardé ({r['kept']} titres)")
+    else:
+        log.info(f"neon_media_index ({origin}) : {r}")
     attrs = {"friendly_name": "Neon Media : index", "unit_of_measurement": "titres", "icon": "mdi:music-box-multiple",
              "origin": origin, "updated": time.strftime("%Y-%m-%d %H:%M:%S")}
     attrs.update(r)
-    state.set("sensor.neon_media_index", r["tracks"], attrs)
+    state.set("sensor.neon_media_index", r["kept"] or r["tracks"], attrs)
 
 
 @time_trigger("cron(30 4 * * *)")
